@@ -18,14 +18,10 @@ from datetime import datetime, timedelta
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from eastmoney_api import fetch_eastmoney_sector_flow, fetch_sector_flow_for_display
-from utils import _get_last_trade_date
+from utils import _get_last_trade_date, get_env_key
 
-# 禁用代理
-os.environ['HTTP_PROXY'] = ''
-os.environ['HTTPS_PROXY'] = ''
-
-# 必盈数据授权码
-BIYING_LICENCE = 'B2723901-A91B-4041-A1FE-38F9D579AC2C'
+# 必盈数据授权码（优先从环境变量 BIYING_LICENCE 读取）
+BIYING_LICENCE = get_env_key('BIYING_LICENCE', 'B2723901-A91B-4041-A1FE-38F9D579AC2C')
 
 # 创建无代理的session
 _session = requests.Session()

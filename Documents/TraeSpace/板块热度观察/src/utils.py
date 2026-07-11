@@ -295,3 +295,48 @@ def calculate_pct_change(current: float, previous: float) -> float:
         涨跌幅百分比
     """
     return safe_divide(current - previous, previous) * 100
+
+
+# Tushare 各接口返回的列名不一致，统一映射
+_TUSHARE_COL_ALIASES = {
+    'pct_change': 'pct_chg',
+    'change_act': 'net_mf_amount',
+    'buy_elg_amount': 'super_net',
+    'buy_lg_amount': 'large_net',
+    'buy_md_amount': 'medium_net',
+    'buy_sm_amount': 'small_net',
+}
+
+
+def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """统一 Tushare 列名到系统标准名（原地修改并返回 df）
+
+    覆盖场景：Tushare sw_daily 返回 pct_change 而非 pct_chg 等。
+    """
+    for old, new in _TUSHARE_COL_ALIASES.items():
+        if old in df.columns and new not in df.columns:
+            df = df.rename(columns={old: new})
+    return df
+
+
+def get_env_key(key: str, default: str = '') -> str:
+    """从环境变量或 config.yaml 读取密钥
+
+    优先级: 环境变量 > config.yaml > default
+    """
+    import os
+    val = os.environ.get(key, '')
+    if val:
+        return val
+    try:
+        cfg = load_config()
+        api_cfg = cfg.get('api', {})
+        # 支持 api.tushare.token / api.biying.licence / api.eastmoney.ut 等路径
+        for k in ['tushare', 'biying', 'eastmoney']:
+            section = api_cfg.get(k, {})
+            for v in section.values():
+                if v and str(v) == str(default):
+                    return str(v)
+    except Exception:
+        pass
+    return default

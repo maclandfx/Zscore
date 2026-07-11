@@ -19,7 +19,7 @@ sys.path.insert(0, str(PROJECT_ROOT / 'dashboard'))
 
 from datetime import datetime, timedelta
 from loguru import logger
-from utils import load_config, setup_logger, PROJECT_ROOT
+from utils import load_config, setup_logger, PROJECT_ROOT, normalize_columns
 
 # 加载配置获取Token
 _config = load_config()
@@ -127,11 +127,7 @@ def step1_update_sw_daily(target_date: str) -> bool:
 
         if all_dfs:
             new_df = pd.concat(all_dfs, ignore_index=True)
-            # 列名标准化：Tushare sw_daily 返回 pct_change，统一为 pct_chg
-            if 'pct_change' in new_df.columns and 'pct_chg' not in new_df.columns:
-                new_df['pct_chg'] = new_df['pct_change']
-                new_df = new_df.drop(columns=['pct_change'])
-                logger.info(f"  列名标准化: pct_change → pct_chg")
+            new_df = normalize_columns(new_df)
             n = cache.write_data('sw_daily', new_df)
             logger.info(f"  ✓ sw_daily 写入 {n} 条，最新日期: {actual_latest}")
             return True
@@ -295,18 +291,7 @@ def step3_5_update_moneyflow(target_date: str) -> bool:
 
         if all_dfs:
             new_df = pd.concat(all_dfs, ignore_index=True)
-            # 列名标准化
-            col_map = {
-                'change_act': 'net_mf_amount',
-                'buy_elg_amount': 'super_net',
-                'buy_elg_amount': 'super_net',
-                'buy_lg_amount': 'large_net',
-                'buy_md_amount': 'medium_net',
-                'buy_sm_amount': 'small_net',
-            }
-            for old, new in col_map.items():
-                if old in new_df.columns and new not in new_df.columns:
-                    new_df[new] = new_df[old]
+            new_df = normalize_columns(new_df)
 
             if 'sector_name' not in new_df.columns:
                 new_df['sector_name'] = ''
@@ -634,6 +619,8 @@ def step7_volatility_update(target_date: str) -> bool:
 
             etf_merged = merged[merged['opt_code'] == opt_code]
             atm = select_atm_option(etf_merged, spot, target_date)
+            # 只取认沽(Put)合约，与VIX恐慌度量逻辑一致
+            atm = atm[atm['call_put'] == 'P']
             if atm.empty:
                 continue
 
