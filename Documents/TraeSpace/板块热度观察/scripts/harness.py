@@ -72,7 +72,7 @@ def get_db_counts():
     try:
         cache = DataCacheManager()
         conn = sqlite3.connect(str(cache.db_path), timeout=10)
-        tables = ['sw_daily', 'ths_daily', 'index_daily', 'moneyflow_daily', 'stock_daily', 'sector_flow_daily', 'sector_stocks', 'ffc_factors']
+        tables = ['sw_daily', 'ths_daily', 'index_daily', 'moneyflow_daily', 'stock_daily', 'sector_flow_daily', 'sector_stocks', 'ffc_daily']
         counts = {}
         for t in tables:
             try:

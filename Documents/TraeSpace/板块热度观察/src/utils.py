@@ -323,20 +323,33 @@ def get_env_key(key: str, default: str = '') -> str:
     """从环境变量或 config.yaml 读取密钥
 
     优先级: 环境变量 > config.yaml > default
+
+    Args:
+        key: 环境变量名（如 BIYING_LICENCE, EASTMONEY_UT, TUSHARE_TOKEN）
+        default: 找不到时的回退值
     """
-    import os
+    # 1. 环境变量
     val = os.environ.get(key, '')
     if val:
         return val
+
+    # 2. config.yaml 按显式路径映射
+    _CONFIG_PATH_MAP = {
+        'TUSHARE_TOKEN': ('api', 'tushare', 'token'),
+        'BIYING_LICENCE': ('api', 'biying', 'licence'),
+        'EASTMONEY_UT': ('api', 'eastmoney', 'ut'),
+    }
     try:
         cfg = load_config()
-        api_cfg = cfg.get('api', {})
-        # 支持 api.tushare.token / api.biying.licence / api.eastmoney.ut 等路径
-        for k in ['tushare', 'biying', 'eastmoney']:
-            section = api_cfg.get(k, {})
-            for v in section.values():
-                if v and str(v) == str(default):
-                    return str(v)
+        path = _CONFIG_PATH_MAP.get(key)
+        if path:
+            node = cfg
+            for p in path:
+                node = node.get(p, {})
+            result = node if isinstance(node, str) else ''
+            if result:
+                return result
     except Exception:
         pass
+
     return default

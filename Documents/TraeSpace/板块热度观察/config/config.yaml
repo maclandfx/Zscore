@@ -10,8 +10,11 @@ api:
     interval: 0.1
   
   biying:
-    license: "B2723901-A91B-4041-A1FE-38F9D579AC2C"
+    licence: "B2723901-A91B-4041-A1FE-38F9D579AC2C"
     base_url: "https://api.biyingapi.com"
+
+  eastmoney:
+    ut: "b2884a393a59ad64002292a3e90d46a5"
 
 # Z-Score计算参数
 zscore:

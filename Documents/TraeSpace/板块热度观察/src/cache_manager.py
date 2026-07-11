@@ -75,29 +75,7 @@ class DataCacheManager:
         except Exception:
             pass
 
-        # 创建只读临时副本用于Streamlit进程读取（避免文件锁定问题）
-        # 临时禁用，直接使用原始路径测试
-        self._readonly_db_path = self.db_path
-        # self._readonly_db_path = self._create_readonly_copy()
 
-    def _create_readonly_copy(self):
-        """创建数据库的临时只读副本，用于绕过Streamlit进程的文件锁定问题"""
-        import tempfile
-        import shutil
-        try:
-            tmp_dir = Path(tempfile.gettempdir()) / "trae_sector_cache"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = tmp_dir / "sector_cache_readonly.db"
-            # 只在副本不存在或源文件更新时复制
-            if not tmp_path.exists() or self.db_path.stat().st_mtime > tmp_path.stat().st_mtime + 10:
-                shutil.copy2(str(self.db_path), str(tmp_path))
-                logger.info(f"创建只读副本: {tmp_path} ({tmp_path.stat().st_size} bytes)")
-            else:
-                logger.info(f"使用现有只读副本: {tmp_path}")
-            return tmp_path
-        except Exception as e:
-            logger.warning(f"创建只读副本失败，回退到原始路径: {e}")
-            return self.db_path
 
     @contextmanager
     def _get_connection(self, readonly: bool = False):
@@ -407,7 +385,6 @@ class DataCacheManager:
             db_path = self._readonly_db_path
             conn = sqlite3.connect(str(db_path), timeout=30.0)
             conn.execute('PRAGMA busy_timeout=60000')
-            conn.execute('PRAGMA busy_timeout=60000')
 
             query = f"SELECT * FROM {table} WHERE 1=1"
             params = []
@@ -592,7 +569,7 @@ class DataCacheManager:
                     return pd.DataFrame()
                 columns = [desc[0] for desc in cursor.description]
                 return pd.DataFrame(rows, columns=columns)
-            except:
+            except Exception:
                 return pd.DataFrame()
 
     def write_sector_stocks(self, df: pd.DataFrame) -> int:
@@ -656,7 +633,7 @@ class DataCacheManager:
                     return pd.DataFrame()
                 columns = [desc[0] for desc in cursor.description]
                 return pd.DataFrame(rows, columns=columns)
-            except:
+            except Exception:
                 return pd.DataFrame()
 
     def write_stock_daily(self, df: pd.DataFrame, ts_code: str) -> int:
@@ -698,10 +675,10 @@ class DataCacheManager:
     def write_turnover(self, df: pd.DataFrame) -> int:
         """批量写入换手率到 stock_daily 表（UPSERT 方式）
 
-        使用 INSERT OR REPLACE 替代逐行 UPDATE/INSERT，性能提升 100x+。
+        使用临时表精确匹配 (ts_code, trade_date) 对，避免笛卡尔积。
 
         Args:
-            df: 需包含 ts_code, trade_date, turnover_rate 列
+            df: 需含 ts_code, trade_date, turnover_rate 列
 
         Returns:
             写入的记录数
@@ -711,35 +688,32 @@ class DataCacheManager:
         with self._get_connection() as conn:
             try:
                 cursor = conn.cursor()
-                # 准备批量行：读取已有记录的完整字段，仅覆盖 turnover
                 cols = ['ts_code', 'stock_name', 'trade_date', 'open', 'high', 'low',
                         'close', 'vol', 'amount', 'pct_chg', 'turnover']
                 placeholders = ','.join(['?' for _ in cols])
                 col_str = ','.join(cols)
+                turnover_idx = cols.index('turnover')
 
-                # 批量查询已有记录
-                ts_codes = df['ts_code'].unique().tolist()
-                trade_dates = df['trade_date'].unique().tolist()
-                if not ts_codes or not trade_dates:
+                # 用临时表精确匹配 (ts_code, trade_date)，避免笛卡尔积
+                cursor.execute("CREATE TEMP TABLE _turnover_match (ts_code TEXT, trade_date TEXT)")
+                match_rows = [(str(r[0]), str(r[1])) for r in df[['ts_code', 'trade_date']].to_records(index=False)]
+                if not match_rows:
                     return 0
+                cursor.executemany("INSERT INTO _turnover_match VALUES (?, ?)", match_rows)
 
-                # 分批查询避免 SQL 过长
+                query = ("SELECT stock_daily.* FROM stock_daily "
+                         "INNER JOIN _turnover_match m "
+                         "ON stock_daily.ts_code = m.ts_code AND stock_daily.trade_date = m.trade_date")
+                existing_rows = cursor.execute(query).fetchall()
+                col_names = [desc[0] for desc in cursor.description]
                 existing = {}
-                batch_size = 500
-                for i in range(0, len(ts_codes), batch_size):
-                    batch_codes = ts_codes[i:i + batch_size]
-                    ph = ','.join(['?' for _ in batch_codes])
-                    ph2 = ','.join(['?' for _ in trade_dates])
-                    query = f"SELECT * FROM stock_daily WHERE ts_code IN ({ph}) AND trade_date IN ({ph2})"
-                    params = batch_codes + trade_dates
-                    rows = cursor.execute(query, params).fetchall()
-                    if rows:
-                        col_names = [desc[0] for desc in cursor.description]
-                        for row in rows:
-                            key = (row[col_names.index('ts_code')], row[col_names.index('trade_date')])
-                            existing[key] = row
+                for row in existing_rows:
+                    key = (row[col_names.index('ts_code')], row[col_names.index('trade_date')])
+                    existing[key] = dict(zip(col_names, row))
 
-                # 构建完整行（已有记录更新 turnover，新记录其余列为 None）
+                cursor.execute("DROP TABLE _turnover_match")
+
+                # 构建完整行
                 rows = []
                 for rec in df[['ts_code', 'trade_date', 'turnover_rate']].to_records(index=False):
                     ts_code, trade_date, turnover_rate = str(rec[0]), str(rec[1]), rec[2]
@@ -748,22 +722,15 @@ class DataCacheManager:
                     turnover = float(turnover_rate) if pd.notna(turnover_rate) else None
                     key = (ts_code, trade_date)
                     if key in existing:
-                        # 已有记录：保留原值，仅更新 turnover
-                        old = existing[key]
-                        col_names = [desc[0] for desc in cursor.description]
-                        old_dict = dict(zip(col_names, old))
-                        row_tuple = tuple(old_dict.get(c) for c in cols)
-                        # 替换 turnover 列（索引10）
-                        row_list = list(row_tuple)
-                        row_list[cols.index('turnover')] = turnover
+                        row_list = [existing[key].get(c) for c in cols]
+                        row_list[turnover_idx] = turnover
                         rows.append(tuple(row_list))
                     else:
-                        # 新记录
                         row = [None] * len(cols)
                         row[cols.index('ts_code')] = ts_code
                         row[cols.index('stock_name')] = ts_code
                         row[cols.index('trade_date')] = trade_date
-                        row[cols.index('turnover')] = turnover
+                        row[turnover_idx] = turnover
                         rows.append(tuple(row))
 
                 if rows:
