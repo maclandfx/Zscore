@@ -1,7 +1,7 @@
 {
-  "timestamp": "2026-07-11T10:43:34.244618",
+  "timestamp": "2026-07-11T10:47:21.118476",
   "tests_pass": 0,
-  "report_size": 475844,
+  "report_size": 866,
   "zscore_rates": {
     "z_flow": 0.4108,
     "z_turnover": 0.0934
