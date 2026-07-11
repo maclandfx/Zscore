@@ -194,15 +194,16 @@ class ZScoreCalculator:
             df['sector_name'] = df['name']
         
         if 'pct_chg' in df.columns:
-            # 计算滚动波动率（使用5日窗口，确保即使短历史也有足够非NaN值）
-            vol_calc_window = 5
+            # 从配置读取波动率窗口参数
+            vol_cfg = self.config.get('zscore', {}).get('volatility', {})
+            vol_calc_window = vol_cfg.get('calc_window', 5)
+            vol_z_window = vol_cfg.get('z_window', 10)
+
             df['volatility'] = df.groupby('sector_code')['pct_chg'].transform(
                 lambda x: x.rolling(min(vol_calc_window, max(3, len(x)))).std() * np.sqrt(252)
             )
-            # 计算波动率的Z-Score（使用10日窗口，动态调整min_periods）
-            vol_z_window = min(10, max(3, len(df)))
             df['z_vol'] = df.groupby('sector_code')['volatility'].transform(
-                lambda x: self.compute_rolling_zscore(x, vol_z_window)
+                lambda x: self.compute_rolling_zscore(x, min(vol_z_window, max(3, len(x))))
             )
         else:
             df['z_vol'] = np.nan
