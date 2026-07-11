@@ -185,17 +185,6 @@ class SignalAnalyzer:
             logger.warning(f"换手率聚合失败: {e}")
             return None
 
-    def _classify_regime(self, mean_z: float, overheat_count: int, oversold_count: int) -> str:
-        """简化版Regime分类"""
-        if mean_z > 1.5 and overheat_count > 3:
-            return '过热'
-        elif mean_z > 0.5:
-            return '扩张'
-        elif mean_z > -0.5:
-            return '放缓'
-        else:
-            return '收缩'
-
     def _analyze_market_overview(self, matrix: pd.DataFrame, target_date: str) -> dict:
         """B1: 市场全景分析"""
         z_values = matrix['z_composite'].dropna()
