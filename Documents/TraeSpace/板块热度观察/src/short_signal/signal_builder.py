@@ -9,8 +9,20 @@ import pandas as pd
 from loguru import logger
 
 from cache_manager import DataCacheManager
-from etf_signal_generator import ETFSignalGenerator
+from etf_signal_generator import ETFSignalGenerator, ETF_MAPPING
 from utils import load_config, PROJECT_ROOT
+
+
+# ETF映射键 → 资金流表板块名（显式覆盖模糊匹配无法处理的场景）
+_ETF_KEY_TO_FLOW = {
+    '军工': '国防军工',
+    '券商': '非银金融',
+    '保险': '非银金融',
+    '医药': '医药',       # 资金流表中可能无此行，但保留映射
+    '新能源': '电力设备',  # 资金流表中可能无此行
+    '化工': '基础化工',    # 资金流表中可能无此行
+    '电子': '电子',       # 资金流表中可能无此行
+}
 
 
 # 信号→emoji映射
@@ -57,7 +69,27 @@ class ShortSignalBuilder:
         # 2. 生成信号
         signals_df = self.gen.generate_all_signals(zscore_df)
 
-        # 3. 过滤跳过的信号类型
+        # 3. 过滤：仅保留能找到对应ETF的板块（排除无ETF的二三级子行业）
+        def _has_etf(name):
+            result = self.gen.find_etf(name)
+            return bool(result) and '未找到' not in str(result)
+
+        signals_df = signals_df[signals_df['sector_name'].apply(_has_etf)]
+
+        # 3.5 去重：同一ETF映射键下仅保留|z_composite|最大的一个（避免二三级重复）
+        def _etf_key(name):
+            for key in ETF_MAPPING:
+                if key in name or name in key:
+                    return key
+            return name
+
+        signals_df = signals_df.copy()
+        signals_df['_etf_key'] = signals_df['sector_name'].apply(_etf_key)
+        signals_df['_z_abs'] = signals_df['z_composite'].abs()
+        signals_df = signals_df.sort_values('_z_abs', ascending=False).drop_duplicates(subset='_etf_key', keep='first')
+        signals_df = signals_df.drop(columns=['_etf_key', '_z_abs'])
+
+        # 4. 过滤跳过的信号类型
         signals_df = signals_df[~signals_df['signal'].isin(self.skip_signals)]
         if signals_df.empty:
             return self._build_empty_message(zscore_df)
@@ -241,7 +273,21 @@ class ShortSignalBuilder:
         if not has_flow:
             return '数据暂缺'
 
+        # 三级匹配策略：精确 → ETF键映射 → 模糊包含
         main_net = flow_map.get(sector_name)
+        if main_net is None:
+            # 找到该板块对应的ETF映射键，再映射到资金流名
+            for etf_key, flow_name in _ETF_KEY_TO_FLOW.items():
+                if etf_key in sector_name or sector_name in etf_key:
+                    main_net = flow_map.get(flow_name)
+                    if main_net is not None:
+                        break
+        if main_net is None:
+            # 最后尝试模糊包含
+            for flow_name, val in flow_map.items():
+                if flow_name in sector_name or sector_name in flow_name:
+                    main_net = val
+                    break
         if main_net is None:
             return '数据暂缺'
 
