@@ -297,6 +297,15 @@ class DataCacheManager:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_code ON ffc_daily(ts_code)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_type ON ffc_daily(sector_type)")
 
+        # 短线信号推送缓存
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS short_signal_cache (
+                trade_date TEXT PRIMARY KEY,
+                summary_json TEXT NOT NULL,
+                pushed_at TEXT
+            )
+        ''')
+
         conn.commit()
         conn.close()
         logger.info(f"数据库初始化完成: {self.db_path}")
@@ -356,7 +365,7 @@ class DataCacheManager:
         """获取指定表的最新数据日期（使用临时只读副本避免锁冲突）"""
         conn = None
         try:
-            db_path = self._readonly_db_path
+            db_path = self.db_path
             conn = sqlite3.connect(str(db_path), timeout=30.0)
             conn.execute('PRAGMA busy_timeout=60000')
             cursor = conn.cursor()
@@ -381,8 +390,8 @@ class DataCacheManager:
         """read_data的核心执行逻辑（单次尝试，使用临时只读副本避免锁冲突）"""
         conn = None
         try:
-            # 使用临时只读副本路径，避免Streamlit进程的文件锁定问题
-            db_path = self._readonly_db_path
+            # 使用主数据库路径（WAL模式支持并发读）
+            db_path = self.db_path
             conn = sqlite3.connect(str(db_path), timeout=30.0)
             conn.execute('PRAGMA busy_timeout=60000')
 

@@ -209,3 +209,57 @@ volatility_radar:
     output_dir: "output/reports"
     history_days: 30
     mobile_lookback: 7
+
+# 每日波动率早报推送
+daily_digest:
+  enabled: true
+  telegram:
+    bot_token: "8902112817:AAG80vABzIzBVR44USHx-pPhbtUQojDyUBY"
+    chat_id: "8673372605"
+  max_message_length: 4000
+  retry_count: 3
+  retry_interval: 10
+  short_signal:
+    enabled: true
+    skip_signals:
+      - 持有
+      - 观望
+
+# 中国VIX计算配置
+cn_vix:
+  weights:
+    OP588000.SH: 0.40
+    OP510300.SH: 0.40
+    OP510050.SH: 0.20
+  min_contracts: 5
+  liquidity_filter_ratio: 0.10
+  thresholds:
+    low: 15
+    elevated: 25
+
+# 中美联动配置
+linkage:
+  corr_window_short: 60
+  corr_window_long: 120
+  divergence:
+    us_shock_threshold: 20
+    cn_calm_threshold: 5
+    cn_risk_threshold: 10
+    us_calm_threshold: -10
+    global_panic_threshold: 15
+    rotation_days: 5
+  regime:
+    high_sync: 0.7
+    divergent: 0.3
+  sync_sectors:
+    - "电子"
+    - "通信"
+    - "计算机"
+  independent_sectors:
+    - "国防军工"
+    - "医药生物"
+    - "食品饮料"
+    - "银行"
+    - "公用事业"
+    - "煤炭"
+    - "交通运输"
