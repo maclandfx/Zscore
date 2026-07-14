@@ -58,25 +58,22 @@ class ShortSignalBuilder:
             if extra_skips:
                 self.skip_signals = set(extra_skips)
 
-    def build(self) -> str:
-        """构建短线ETF信号Markdown消息。无信号时返回空字符串。"""
-        # 1. 读取最新Z-Score数据（行业板块）
+    def get_signals_df(self) -> pd.DataFrame:
+        """获取处理后的信号DataFrame（供PortfolioManager使用）"""
         zscore_df = self._load_zscore_data()
         if zscore_df.empty:
-            logger.warning("Z-Score数据为空，跳过短线信号构建")
-            return ''
+            return pd.DataFrame()
 
-        # 2. 生成信号
         signals_df = self.gen.generate_all_signals(zscore_df)
 
-        # 3. 过滤：仅保留能找到对应ETF的板块（排除无ETF的二三级子行业）
+        # 过滤：仅保留能找到对应ETF的板块
         def _has_etf(name):
             result = self.gen.find_etf(name)
             return bool(result) and '未找到' not in str(result)
 
         signals_df = signals_df[signals_df['sector_name'].apply(_has_etf)]
 
-        # 3.5 去重：同一ETF映射键下仅保留|z_composite|最大的一个（避免二三级重复）
+        # 去重：同一ETF映射键下仅保留|z_composite|最大的一个
         def _etf_key(name):
             for key in ETF_MAPPING:
                 if key in name or name in key:
@@ -89,16 +86,48 @@ class ShortSignalBuilder:
         signals_df = signals_df.sort_values('_z_abs', ascending=False).drop_duplicates(subset='_etf_key', keep='first')
         signals_df = signals_df.drop(columns=['_etf_key', '_z_abs'])
 
-        # 4. 过滤跳过的信号类型
+        # 不过滤skip_signals，让PortfolioManager看到所有信号
+        return signals_df
+
+    def build(self) -> str:
+        """构建短线ETF信号Markdown消息。无信号时返回空字符串。"""
+        zscore_df = self._load_zscore_data()
+        if zscore_df.empty:
+            logger.warning("Z-Score数据为空，跳过短线信号构建")
+            return ''
+
+        signals_df = self.gen.generate_all_signals(zscore_df)
+
+        # 过滤：仅保留能找到对应ETF的板块
+        def _has_etf(name):
+            result = self.gen.find_etf(name)
+            return bool(result) and '未找到' not in str(result)
+
+        signals_df = signals_df[signals_df['sector_name'].apply(_has_etf)]
+
+        # 去重：同一ETF映射键下仅保留|z_composite|最大的一个
+        def _etf_key(name):
+            for key in ETF_MAPPING:
+                if key in name or name in key:
+                    return key
+            return name
+
+        signals_df = signals_df.copy()
+        signals_df['_etf_key'] = signals_df['sector_name'].apply(_etf_key)
+        signals_df['_z_abs'] = signals_df['z_composite'].abs()
+        signals_df = signals_df.sort_values('_z_abs', ascending=False).drop_duplicates(subset='_etf_key', keep='first')
+        signals_df = signals_df.drop(columns=['_etf_key', '_z_abs'])
+
+        # 过滤跳过的信号类型
         signals_df = signals_df[~signals_df['signal'].isin(self.skip_signals)]
         if signals_df.empty:
             return self._build_empty_message(zscore_df)
 
-        # 4. 读取当日资金流
+        # 读取当日资金流
         flow_map = self._load_flow_data()
         has_flow = bool(flow_map)
 
-        # 5. 叠加资金流验证，构建消息
+        # 叠加资金流验证，构建消息
         return self._build_signal_message(signals_df, flow_map, has_flow, zscore_df)
 
     def _load_zscore_data(self) -> pd.DataFrame:

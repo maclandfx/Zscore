@@ -291,7 +291,27 @@ class DigestBuilder:
             "",
             self._build_overnight_signals(),
         ]
+
+        # 追加组合管理信息（如启用）
+        portfolio_section = self._build_portfolio_section()
+        if portfolio_section:
+            parts.extend(["", portfolio_section])
+
         return "\n".join(parts)
+
+    def _build_portfolio_section(self) -> str:
+        """构建组合管理摘要（晨报追加段）"""
+        try:
+            from src.portfolio.portfolio_manager import PortfolioManager
+            from src.portfolio.report_formatter import _format_portfolio_summary
+
+            pm = PortfolioManager(project_root=self.project_root)
+            summary = pm._get_summary()
+            lines = _format_portfolio_summary(summary)
+            return "\n".join(lines)
+        except Exception as e:
+            logger.warning(f"加载组合信息失败: {e}")
+            return ""
 
     def _percentile(self, current_val: float) -> float:
         hist = self.data.get('iv_history', pd.DataFrame())

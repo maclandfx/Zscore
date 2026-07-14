@@ -77,7 +77,7 @@ def run_pipeline(target_date: str = None):
         logger.error(f"自修复执行失败: {e}")
 
     # ===== 阶段3: 生成报告 =====
-    logger.info("\n【阶段3/3】生成 morning_report...")
+    logger.info("\n【阶段3/4】生成 morning_report...")
     try:
         from morning_report import MorningReport
         mr = MorningReport()
@@ -86,33 +86,74 @@ def run_pipeline(target_date: str = None):
     except Exception as e:
         logger.error(f"报告生成失败: {e}")
 
-    # ===== 阶段4: 短线信号推送 =====
-    logger.info("\n【阶段4/4】推送短线ETF信号...")
+    # ===== 阶段4: 组合管理 + 短线信号推送 =====
+    logger.info("\n【阶段4/4】组合管理 + 短线信号推送...")
     try:
         from short_signal.signal_builder import ShortSignalBuilder
         from daily_digest.pusher import TelegramPusher
+        from portfolio.portfolio_manager import PortfolioManager
+        from portfolio.signal_tracker import SignalTracker
+        from portfolio.report_formatter import ReportFormatter
 
         ss_cfg = config.get('daily_digest', {}).get('short_signal', {})
+        tg_cfg = config.get('daily_digest', {}).get('telegram', {})
+        pusher = TelegramPusher(
+            bot_token=tg_cfg.get('bot_token', ''),
+            chat_id=tg_cfg.get('chat_id', ''),
+            max_length=config.get('daily_digest', {}).get('max_message_length', 4000),
+            retry_count=config.get('daily_digest', {}).get('retry_count', 3),
+            retry_interval=config.get('daily_digest', {}).get('retry_interval', 10),
+        )
+
+        builder = ShortSignalBuilder(str(project_root))
+
+        # 4.1 生成信号DataFrame
+        signals_df = builder.get_signals_df()
+
+        # 4.2 运行组合管理
+        pf_cfg = config.get('portfolio', {})
+        if pf_cfg.get('enabled', True):
+            logger.info("  运行组合管理...")
+            pm = PortfolioManager(project_root=str(project_root))
+            pf_result = pm.run(signals_df, target_date)
+            logger.info(f"  组合管理: {len(pf_result['actions'])} 操作, {len(pf_result['event_messages'])} 事件")
+
+            # 4.3 运行信号跟踪（评估历史信号）
+            logger.info("  运行信号跟踪评估...")
+            tracker = SignalTracker(project_root=str(project_root))
+            eval_result = tracker.evaluate_pending_signals(target_date)
+            logger.info(f"  信号评估: 5日={eval_result['evaluated_5d']}, 10日={eval_result['evaluated_10d']}")
+
+            # 4.4 推送事件快报（如有信号变化）
+            if pf_result['event_messages'] or pf_result['actions']:
+                logger.info("  推送事件快报...")
+                event_msg = ReportFormatter.format_event_alert(
+                    events=pf_result['event_messages'],
+                    actions=pf_result['actions'],
+                    portfolio_summary=pf_result['portfolio_summary'],
+                    trade_date=target_date,
+                )
+                if event_msg:
+                    pusher.send(event_msg)
+                    logger.info("  ✓ 事件快报推送成功")
+            else:
+                logger.info("  ✓ 无信号变化，跳过事件快报")
+        else:
+            logger.info("  组合管理已禁用 (portfolio.enabled=false)")
+
+        # 4.5 原有短线信号推送
         if ss_cfg.get('enabled', True):
-            builder = ShortSignalBuilder(str(project_root))
+            logger.info("  推送短线ETF信号...")
             msg = builder.build()
             if msg:
-                tg_cfg = config.get('daily_digest', {}).get('telegram', {})
-                pusher = TelegramPusher(
-                    bot_token=tg_cfg.get('bot_token', ''),
-                    chat_id=tg_cfg.get('chat_id', ''),
-                    max_length=config.get('daily_digest', {}).get('max_message_length', 4000),
-                    retry_count=config.get('daily_digest', {}).get('retry_count', 3),
-                    retry_interval=config.get('daily_digest', {}).get('retry_interval', 10),
-                )
                 pusher.send(msg)
-                logger.info("✓ 短线信号推送成功")
+                logger.info("  ✓ 短线信号推送成功")
             else:
-                logger.info("✓ 无信号，跳过推送")
+                logger.info("  ✓ 无信号，跳过推送")
         else:
-            logger.info("✓ 短线信号推送已禁用 (short_signal.enabled=false)")
+            logger.info("  ✓ 短线信号推送已禁用")
     except Exception as e:
-        logger.error(f"短线信号推送失败（不影响数据更新）: {e}")
+        logger.error(f"阶段4执行失败（不影响数据更新）: {e}")
 
     logger.info("\n" + "=" * 70)
     logger.info(f"【完整数据流水线】完成")
