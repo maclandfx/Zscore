@@ -56,11 +56,8 @@ class DataCacheManager:
         self.metadata_path = self.cache_dir / "cache_metadata.json"
         # 线程本地存储，每个线程保持独立的数据库连接
         self._local = threading.local()
-        # 如果数据库已存在，跳过初始化以避免文件锁定问题
-        if self.db_path.exists() and self.db_path.stat().st_size > 0:
-            logger.info(f"数据库已存在，跳过初始化: {self.db_path}")
-        else:
-            self._init_database()
+        # 即使数据库已存在，也调用初始化以确保新表/索引被创建（IF NOT EXISTS 安全）
+        self._init_database()
         self._load_metadata()
 
         # 如果元数据明显过期（超过7天未更新），自动从数据库同步
@@ -306,6 +303,75 @@ class DataCacheManager:
             )
         ''')
 
+        # 交易记录表（portfolio）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS portfolio (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trade_date TEXT NOT NULL,
+                ts_code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                action TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                price REAL NOT NULL,
+                amount REAL NOT NULL,
+                signal_type TEXT,
+                z_score REAL,
+                position_after INTEGER,
+                cash_after REAL,
+                total_asset_after REAL,
+                reason TEXT,
+                created_at TEXT DEFAULT (datetime('now', 'localtime'))
+            )
+        ''')
+
+        # 当前持仓快照表（portfolio_status）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS portfolio_status (
+                ts_code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                entry_date TEXT NOT NULL,
+                entry_price REAL NOT NULL,
+                entry_signal TEXT NOT NULL,
+                entry_z_score REAL NOT NULL,
+                quantity INTEGER NOT NULL,
+                current_signal TEXT,
+                current_z_score REAL,
+                suggested_action TEXT,
+                last_update TEXT,
+                stop_loss_price REAL,
+                liquidation_phase TEXT
+            )
+        ''')
+
+        # 信号准确率跟踪表（signal_performance）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS signal_performance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                signal_date TEXT NOT NULL,
+                ts_code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                signal_type TEXT NOT NULL,
+                z_score REAL NOT NULL,
+                predicted_direction TEXT,
+                entry_price REAL,
+                return_5d REAL,
+                return_10d REAL,
+                direction_5d TEXT,
+                direction_10d TEXT,
+                is_correct_5d INTEGER,
+                is_correct_10d INTEGER,
+                evaluated_at TEXT
+            )
+        ''')
+
+        # 新表索引
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_date ON portfolio(trade_date)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_code ON portfolio(ts_code)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_date ON signal_performance(signal_date)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_code ON signal_performance(ts_code)")
+
         conn.commit()
         conn.close()
         logger.info(f"数据库初始化完成: {self.db_path}")
@@ -323,7 +389,10 @@ class DataCacheManager:
                 'sector_stocks': {'latest_date': None, 'record_count': 0, 'last_update': None},
                 'stock_daily': {'latest_date': None, 'record_count': 0, 'last_update': None},
                 'sector_flow_daily': {'latest_date': None, 'record_count': 0, 'last_update': None},
-                'ffc_daily': {'latest_date': None, 'record_count': 0, 'last_update': None}
+                'ffc_daily': {'latest_date': None, 'record_count': 0, 'last_update': None},
+                'portfolio': {'latest_date': None, 'record_count': 0, 'last_update': None},
+                'portfolio_status': {'latest_date': None, 'record_count': 0, 'last_update': None},
+                'signal_performance': {'latest_date': None, 'record_count': 0, 'last_update': None}
             }
 
     def _save_metadata(self):
@@ -338,7 +407,8 @@ class DataCacheManager:
                 conn = sqlite3.connect(str(self.db_path), timeout=30.0)
                 conn.execute('PRAGMA busy_timeout=60000')
                 tables = ['sw_daily', 'ths_daily', 'index_daily', 'moneyflow_daily',
-                          'sector_stocks', 'stock_daily', 'sector_flow_daily', 'ffc_daily']
+                          'sector_stocks', 'stock_daily', 'sector_flow_daily', 'ffc_daily',
+                          'portfolio', 'portfolio_status', 'signal_performance']
                 for table in tables:
                     try:
                         cursor = conn.execute(f"SELECT MAX(trade_date), COUNT(*) FROM {table}")
@@ -942,3 +1012,191 @@ class DataCacheManager:
             except Exception as e:
                 logger.error(f"获取最新FFC日期失败: {e}")
                 return None
+
+    # ==================== 投资组合相关方法 ====================
+
+    def write_portfolio_trade(self, trade_dict: dict) -> int:
+        """插入一条交易记录到 portfolio 表"""
+        if not trade_dict:
+            return 0
+        columns = [
+            'trade_date', 'ts_code', 'name', 'type', 'action',
+            'quantity', 'price', 'amount', 'signal_type', 'z_score',
+            'position_after', 'cash_after', 'total_asset_after', 'reason'
+        ]
+        with self._get_connection() as conn:
+            try:
+                cursor = conn.cursor()
+                placeholders = ','.join(['?' for _ in columns])
+                col_str = ','.join(columns)
+                values = [trade_dict.get(c) for c in columns]
+                cursor.execute(
+                    f"INSERT INTO portfolio ({col_str}) VALUES ({placeholders})",
+                    values
+                )
+                conn.commit()
+                logger.info(f"写入 portfolio 交易记录: {trade_dict.get('ts_code')} {trade_dict.get('action')}")
+                return cursor.rowcount
+            except Exception as e:
+                logger.error(f"写入 portfolio 交易记录失败: {e}")
+                conn.rollback()
+                return 0
+
+    def read_portfolio_status(self) -> pd.DataFrame:
+        """读取当前持仓快照"""
+        with self._get_connection(readonly=True) as conn:
+            try:
+                cursor = conn.execute("SELECT * FROM portfolio_status")
+                rows = cursor.fetchall()
+                if not rows:
+                    return pd.DataFrame()
+                columns = [desc[0] for desc in cursor.description]
+                return pd.DataFrame(rows, columns=columns)
+            except Exception as e:
+                logger.error(f"读取 portfolio_status 失败: {e}")
+                return pd.DataFrame()
+
+    def upsert_portfolio_status(self, holding_dict: dict) -> int:
+        """插入或替换一条持仓记录（INSERT OR REPLACE）"""
+        if not holding_dict:
+            return 0
+        columns = [
+            'ts_code', 'name', 'type', 'entry_date', 'entry_price',
+            'entry_signal', 'entry_z_score', 'quantity', 'current_signal',
+            'current_z_score', 'suggested_action', 'last_update',
+            'stop_loss_price', 'liquidation_phase'
+        ]
+        with self._get_connection() as conn:
+            try:
+                cursor = conn.cursor()
+                placeholders = ','.join(['?' for _ in columns])
+                col_str = ','.join(columns)
+                values = [holding_dict.get(c) for c in columns]
+                cursor.execute(
+                    f"INSERT OR REPLACE INTO portfolio_status ({col_str}) VALUES ({placeholders})",
+                    values
+                )
+                conn.commit()
+                logger.info(f"更新 portfolio_status: {holding_dict.get('ts_code')}")
+                return cursor.rowcount
+            except Exception as e:
+                logger.error(f"更新 portfolio_status 失败: {e}")
+                conn.rollback()
+                return 0
+
+    def delete_portfolio_status(self, ts_code: str) -> int:
+        """卖出后删除持仓记录"""
+        if not ts_code:
+            return 0
+        with self._get_connection() as conn:
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM portfolio_status WHERE ts_code = ?",
+                    (ts_code,)
+                )
+                conn.commit()
+                logger.info(f"删除 portfolio_status: {ts_code}")
+                return cursor.rowcount
+            except Exception as e:
+                logger.error(f"删除 portfolio_status 失败: {e}")
+                conn.rollback()
+                return 0
+
+    def read_portfolio_trades(self, start_date: str = None, end_date: str = None) -> pd.DataFrame:
+        """读取交易历史，支持可选日期过滤"""
+        with self._get_connection(readonly=True) as conn:
+            try:
+                query = "SELECT * FROM portfolio WHERE 1=1"
+                params = []
+                if start_date:
+                    query += " AND trade_date >= ?"
+                    params.append(start_date)
+                if end_date:
+                    query += " AND trade_date <= ?"
+                    params.append(end_date)
+                query += " ORDER BY trade_date DESC, id DESC"
+                cursor = conn.execute(query, params)
+                rows = cursor.fetchall()
+                if not rows:
+                    return pd.DataFrame()
+                columns = [desc[0] for desc in cursor.description]
+                return pd.DataFrame(rows, columns=columns)
+            except Exception as e:
+                logger.error(f"读取 portfolio 交易历史失败: {e}")
+                return pd.DataFrame()
+
+    # ==================== 信号准确率跟踪方法 ====================
+
+    def write_signal_performance(self, signal_dict: dict) -> int:
+        """记录一条信号用于后续回测验证"""
+        if not signal_dict:
+            return 0
+        columns = [
+            'signal_date', 'ts_code', 'name', 'signal_type', 'z_score',
+            'predicted_direction', 'entry_price'
+        ]
+        with self._get_connection() as conn:
+            try:
+                cursor = conn.cursor()
+                placeholders = ','.join(['?' for _ in columns])
+                col_str = ','.join(columns)
+                values = [signal_dict.get(c) for c in columns]
+                cursor.execute(
+                    f"INSERT INTO signal_performance ({col_str}) VALUES ({placeholders})",
+                    values
+                )
+                conn.commit()
+                logger.info(f"写入 signal_performance: {signal_dict.get('ts_code')} {signal_dict.get('signal_type')}")
+                return cursor.rowcount
+            except Exception as e:
+                logger.error(f"写入 signal_performance 失败: {e}")
+                conn.rollback()
+                return 0
+
+    def read_signal_performance(self, evaluated_only: bool = False) -> pd.DataFrame:
+        """读取信号记录，可选仅返回已评估的记录"""
+        with self._get_connection(readonly=True) as conn:
+            try:
+                query = "SELECT * FROM signal_performance WHERE 1=1"
+                params = []
+                if evaluated_only:
+                    query += " AND evaluated_at IS NOT NULL"
+                query += " ORDER BY signal_date DESC, id DESC"
+                cursor = conn.execute(query, params)
+                rows = cursor.fetchall()
+                if not rows:
+                    return pd.DataFrame()
+                columns = [desc[0] for desc in cursor.description]
+                return pd.DataFrame(rows, columns=columns)
+            except Exception as e:
+                logger.error(f"读取 signal_performance 失败: {e}")
+                return pd.DataFrame()
+
+    def update_signal_performance(self, record_id: int, updates: dict) -> int:
+        """更新信号回测结果（如收益率、方向判断等）"""
+        if not record_id or not updates:
+            return 0
+        allowed_cols = {
+            'return_5d', 'return_10d', 'direction_5d', 'direction_10d',
+            'is_correct_5d', 'is_correct_10d', 'evaluated_at'
+        }
+        valid_updates = {k: v for k, v in updates.items() if k in allowed_cols}
+        if not valid_updates:
+            return 0
+        with self._get_connection() as conn:
+            try:
+                cursor = conn.cursor()
+                set_clause = ','.join([f"{k} = ?" for k in valid_updates.keys()])
+                values = list(valid_updates.values()) + [record_id]
+                cursor.execute(
+                    f"UPDATE signal_performance SET {set_clause} WHERE id = ?",
+                    values
+                )
+                conn.commit()
+                logger.info(f"更新 signal_performance id={record_id}")
+                return cursor.rowcount
+            except Exception as e:
+                logger.error(f"更新 signal_performance 失败: {e}")
+                conn.rollback()
+                return 0
