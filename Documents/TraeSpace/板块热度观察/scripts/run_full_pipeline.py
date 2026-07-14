@@ -11,8 +11,8 @@ from pathlib import Path
 from datetime import datetime
 
 project_root = Path(__file__).parent.parent.absolute()
-sys.path.insert(0, str(project_root / 'src'))
 sys.path.insert(0, str(project_root / 'scripts'))
+sys.path.insert(0, str(project_root / 'src'))
 
 from loguru import logger
 from utils import load_config, setup_logger
@@ -31,7 +31,7 @@ def run_pipeline(target_date: str = None):
     logger.info("=" * 70)
 
     # ===== 阶段1: 数据更新 =====
-    logger.info("\n【阶段1/3】执行 daily_update...")
+    logger.info("\n【阶段1/4】执行 daily_update...")
     try:
         from daily_update import (
             step1_update_sw_daily, step2_update_ths_daily,
@@ -63,7 +63,7 @@ def run_pipeline(target_date: str = None):
         logger.error(f"daily_update 执行失败: {e}")
 
     # ===== 阶段2: 自修复 =====
-    logger.info("\n【阶段2/3】执行 auto_repair...")
+    logger.info("\n【阶段2/4】执行 auto_repair...")
     try:
         import importlib.util
         repair_script = Path(__file__).parent / 'auto_repair.py'
