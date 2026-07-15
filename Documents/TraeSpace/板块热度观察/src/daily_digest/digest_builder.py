@@ -283,7 +283,7 @@ class DigestBuilder:
             return ""
 
     def _load_current_prices(self, holdings: List[Dict]) -> Dict[str, float]:
-        """尝试加载持仓的当前价格"""
+        """尝试加载持仓的当前价格。ETF查fund_daily/index_daily，行业指数查sw_daily。"""
         prices: Dict[str, float] = {}
         if not holdings:
             return prices
@@ -293,18 +293,23 @@ class DigestBuilder:
                 return prices
             with self.cm._get_connection(readonly=True) as conn:
                 placeholders = ','.join(['?'] * len(ts_codes))
-                df = pd.read_sql(
-                    f"SELECT ts_code, close FROM sw_daily "
-                    f"WHERE ts_code IN ({placeholders}) "
-                    f"ORDER BY trade_date DESC",
-                    conn,
-                    params=ts_codes,
-                )
-            if not df.empty:
-                # 每只取最新一行
-                latest = df.drop_duplicates(subset='ts_code', keep='first')
-                for _, row in latest.iterrows():
-                    prices[row['ts_code']] = float(row['close'])
+                # ETF代码优先查fund_daily/index_daily，行业指数查sw_daily
+                for table in ['fund_daily', 'index_daily', 'sw_daily']:
+                    try:
+                        df = pd.read_sql(
+                            f"SELECT ts_code, close FROM {table} "
+                            f"WHERE ts_code IN ({placeholders}) "
+                            f"ORDER BY trade_date DESC",
+                            conn,
+                            params=ts_codes,
+                        )
+                        if not df.empty:
+                            latest = df.drop_duplicates(subset='ts_code', keep='first')
+                            for _, row in latest.iterrows():
+                                if row['ts_code'] not in prices:
+                                    prices[row['ts_code']] = float(row['close'])
+                    except Exception:
+                        continue
         except Exception as e:
             logger.debug(f"加载当前价格失败: {e}")
         return prices
@@ -374,8 +379,13 @@ class DigestBuilder:
             return ''
 
     def _build_today_conclusion(self) -> str:
-        """生成'今日结论'段落 -- 结论先行，放在晨报最前面"""
-        lines = ["【今日结论】"]
+        """生成'今日结论'段落 -- 结论先行，放在晨报最前面。
+        注：晨报08:00推送时，使用的信号数据是前一交易日15:30 Pipeline生成的，
+        因此结论标注为'基于昨日收盘数据'，避免误导为今日实时信号。"""
+        # 获取信号数据的日期
+        signal_date = self._get_signal_cache_date()
+        date_label = f"({signal_date}收盘)" if signal_date else "(昨日收盘)"
+        lines = [f"【今日结论】{date_label}"]
 
         # --- 1. 信号判断：是否有进场/加仓信号 ---
         entry_signals = self._load_entry_signals()
@@ -394,7 +404,7 @@ class DigestBuilder:
                 )
         else:
             lines.append("• 操作建议: 建议空仓观望，不操作")
-            lines.append("⚪ 今日无明确方向信号，建议维持当前仓位不变")
+            lines.append("⚪ 昨日无明确方向信号，建议维持当前仓位不变")
 
         # --- 2. 关注板块：从FFC TOP3取 ---
         top3 = self.sector_data.get('ffc_top3', [])
@@ -428,6 +438,24 @@ class DigestBuilder:
         )
 
         return "\n".join(lines)
+
+    def _get_signal_cache_date(self) -> Optional[str]:
+        """获取short_signal_cache中最新的信号日期（YYYYMMDD格式）"""
+        try:
+            conn = self.cm._get_connection(readonly=True)
+            row = pd.read_sql(
+                "SELECT trade_date FROM short_signal_cache ORDER BY trade_date DESC LIMIT 1",
+                conn
+            )
+            conn.close()
+            if not row.empty:
+                d = str(row.iloc[0]['trade_date'])
+                if len(d) == 8:
+                    return f"{d[:4]}-{d[4:6]}-{d[6:]}"
+                return d
+            return None
+        except Exception:
+            return None
 
     def _load_entry_signals(self) -> List:
         """从short_signal_cache读取进场/加仓信号，返回 (sector_name, etf_code, z_score) 列表"""

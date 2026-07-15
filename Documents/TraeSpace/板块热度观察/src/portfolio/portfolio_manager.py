@@ -36,6 +36,18 @@ class PortfolioManager:
         '减仓': -1,
     }
 
+    # 信号方向映射（与SignalTracker保持一致）
+    SIGNAL_DIRECTION_MAP = {
+        '进场': '看多',
+        '加仓': '看多',
+        '超买': '看多',
+        '持有': '中性',
+        '关注': '中性',
+        '观望': '中性',
+        '减仓': '看空',
+        '出场': '看空',
+    }
+
     # 调仓规则矩阵：(入场信号, 当前信号) -> (操作, 仓位变化比例, 推送级别)
     REBALANCE_RULES = {
         ('进场', '进场'): ('hold', 1.0, None),
@@ -472,29 +484,38 @@ class PortfolioManager:
         return {'action': 'sell', 'ts_code': ts_code, 'name': name, 'quantity': quantity, 'price': price}, msg
 
     def _get_latest_price(self, ts_code: str) -> Optional[float]:
-        """从缓存获取标的最新收盘价"""
+        """从缓存获取标的最新收盘价。ETF优先查fund_daily，指数查index_daily，个股查stock_daily。"""
         try:
-            for table in ['stock_daily', 'sw_daily', 'index_daily']:
-                df = self.cm.read_data(table, ts_code=ts_code)
-                if not df.empty:
-                    return float(df.iloc[-1]['close'])
+            # ETF代码通常以5开头(SH)或1/15开头(SZ)
+            is_etf = ts_code.startswith(('5', '15', '16', '51', '56', '58', '59'))
+            if is_etf:
+                tables = ['fund_daily', 'index_daily', 'stock_daily', 'sw_daily']
+            else:
+                tables = ['stock_daily', 'sw_daily', 'index_daily']
+            for table in tables:
+                try:
+                    df = self.cm.read_data(table, ts_code=ts_code)
+                    if not df.empty:
+                        return float(df.iloc[-1]['close'])
+                except Exception:
+                    continue
             return None
         except Exception:
             return None
 
     def _record_signals(self, signals_df: pd.DataFrame, trade_date: str):
-        """记录信号到 signal_performance 表"""
+        """记录信号到 signal_performance 表。只记录看多/看空方向信号，中性信号跳过。"""
         if signals_df is None or signals_df.empty:
             return
         for _, row in signals_df.iterrows():
             signal_type = row.get('signal', '')
-            if signal_type in ('持有', '观望'):
-                continue
+            predicted = self.SIGNAL_DIRECTION_MAP.get(signal_type, '中性')
+            if predicted == '中性':
+                continue  # 跳过持有/关注/观望等中性信号
             name = row.get('sector_name', '')
             z_score = float(row.get('z_composite', 0))
             etfs = row.get('etfs', [])
             ts_code = etfs[0] if isinstance(etfs, list) and etfs else ''
-            predicted = '看多' if z_score > 0 else '看空'
             price = self._get_latest_price(ts_code) if ts_code else None
             try:
                 self.cm.write_signal_performance({
