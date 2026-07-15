@@ -265,13 +265,26 @@ def _action_cn(action: str) -> str:
     return mapping.get(action, action)
 
 
-def _format_portfolio_summary(summary: Dict, compact: bool = False) -> List[str]:
-    """格式化持仓摘要"""
+def _format_portfolio_summary(
+    summary: Dict,
+    compact: bool = False,
+    current_prices: Optional[Dict[str, float]] = None,
+) -> List[str]:
+    """格式化持仓摘要
+
+    Args:
+        summary: PortfolioManager._get_summary() 输出
+        compact: 是否精简模式
+        current_prices: ts_code -> 当前价格 映射，用于计算浮盈/止损参考
+    """
+    if current_prices is None:
+        current_prices = {}
+
     lines = []
     if compact:
         lines.append("【持仓快照】")
     else:
-        lines.append("【持仓摘要】")
+        lines.append("【持仓状态】")
 
     total = summary.get('total_asset', 0)
     cash = summary.get('cash', 0)
@@ -286,7 +299,8 @@ def _format_portfolio_summary(summary: Dict, compact: bool = False) -> List[str]
         return lines
 
     for h in holdings:
-        name = h.get('name', h.get('ts_code', 'Unknown'))
+        ts_code = h.get('ts_code', '')
+        name = h.get('name', ts_code or 'Unknown')
         qty = h.get('quantity', 0)
         ep = h.get('entry_price', 0)
         entry_sig = h.get('entry_signal', '')
@@ -295,9 +309,23 @@ def _format_portfolio_summary(summary: Dict, compact: bool = False) -> List[str]
 
         sig_emoji = ReportFormatter.SIGNAL_EMOJI.get(cur_sig, '⚪')
         sug_text = f" | 建议: {sug}" if sug else ""
+
+        # 浮盈/浮亏计算
+        cp = current_prices.get(ts_code)
+        pnl_line = ""
+        if cp and cp > 0:
+            pnl_pct = (cp / ep - 1) * 100 if ep > 0 else 0.0
+            pnl_emoji = '📈' if pnl_pct >= 0 else '📉'
+            pnl_line = f" → ¥{cp:.2f} {pnl_emoji}{pnl_pct:+.1f}%"
+
+            # 止盈参考: 信号从"进场"降为"关注"时考虑减仓（不输出具体止盈价，用文字提示）
+            # 止损参考: -5%硬止损价
+            stop_loss = ep * 0.95
+            pnl_line += f" | 止损¥{stop_loss:.2f}"
+
         lines.append(
-            f"• {sig_emoji} {name} {qty}股 @ ¥{ep:.2f} "
-            f"(入场:{entry_sig} 当前:{cur_sig}){sug_text}"
+            f"• {sig_emoji} {name} {qty}股 @ ¥{ep:.2f}{pnl_line} "
+            f"({entry_sig}→{cur_sig}){sug_text}"
         )
 
     return lines

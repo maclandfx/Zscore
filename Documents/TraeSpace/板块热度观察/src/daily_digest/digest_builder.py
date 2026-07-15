@@ -143,74 +143,43 @@ class DigestBuilder:
         return "".join(parts)
 
     def build_iv_trend(self) -> str:
-        iv_kc = self.data.get('iv_kechuang')
-        iv_hs = self.data.get('iv_hs300')
-        iv_etf = self.data.get('iv_50etf')
-        vix = self.data.get('vix')
-        vxn = self.data.get('vxn')
-        iv_hist = self.data.get('iv_history', pd.DataFrame())
+        """精简IV趋势为2行核心数字"""
+        lines = ["【IV波动率背景】"]
 
-        lines = ["【IV趋势研判】"]
-
-        # CN_VIX综合值
+        # CN_VIX综合值 + 风险等级
         cn_vix = self.data.get('cn_vix_composite', {}).get('cn_vix')
         if cn_vix is not None:
-            lines.append(f"• 中国VIX: {cn_vix:.1f}% (综合: 科创50+沪深300+50ETF)")
-
-        if iv_kc is not None:
-            direction = self._trend_direction(iv_hist, 'iv_kechuang')
-            lines.append(f"• 科创50IV: {iv_kc:.1f}% ({direction})")
-        if iv_hs is not None:
-            direction = self._trend_direction(iv_hist, 'iv_hs300')
-            lines.append(f"• 沪深300IV: {iv_hs:.1f}% ({direction})")
-        if vix is not None:
-            lines.append(f"• VIX: {vix:.1f}% (美股{'恐慌偏高' if vix > 20 else '平稳'})")
-        if vxn is not None:
-            lines.append(f"• VXN: {vxn:.1f}% (纳指{'波动放大' if vxn > 25 else '正常'})")
-
-        # SKEW
-        cn_skew = self.data.get('cn_skew')
-        if cn_skew is not None:
-            skew_label = '极端尾部风险' if cn_skew > 150 else '偏高' if cn_skew > 120 else '正常'
-            lines.append(f"• SKEW: {cn_skew:.0f} (尾部风险{skew_label})")
-
-        # 中美联动
-        linkage = self.data.get('linkage', {})
-        if linkage:
-            div_type = linkage.get('divergence_type', '')
-            div_labels = {
-                'us_shock_cn_calm': '美冲击中平稳',
-                'cn_risk_us_calm': '中风险美平稳',
-                'global_panic': '全球恐慌',
-                'global_riskon': '全球Risk-On',
-                'rotation_to_cn': '资金轮动至A股',
-                'neutral': '无明显背离',
-            }
-            div_text = div_labels.get(div_type, div_type)
-            corr60 = linkage.get('corr_60d')
-            corr_text = f" | 60日相关性{corr60:.2f}" if corr60 else ""
-            lines.append(f"• 中美联动: {div_text}{corr_text}")
-
-        ts_slope = self.data.get('term_slope')
-        if ts_slope is not None:
-            per100 = ts_slope * 100
-            if per100 > 2:
-                lines.append(f"• 走势判断: IV加速上升，恐慌蔓延中，建议等待IV回落再入场")
-            elif per100 > -2:
-                lines.append(f"• 走势判断: IV横盘整理，市场情绪暂稳，可小仓位操作")
-            elif per100 > -5:
-                lines.append(f"• 走势判断: IV缓慢回落，恐慌消退中，逐步关注入场机会")
+            if cn_vix >= 30:
+                vix_label = '极端'
+            elif cn_vix >= 20:
+                vix_label = '偏高'
             else:
-                lines.append(f"• 走势判断: IV快速回落，市场情绪改善，可积极布局")
+                vix_label = '正常'
+            lines.append(f"CN_VIX: {cn_vix:.2f} ({vix_label})")
+        else:
+            lines.append("CN_VIX: 暂无数据")
+
+        # IV_Ratio
+        iv_ratio = self.data.get('iv_ratio')
+        if iv_ratio is not None:
+            if iv_ratio > 1.5:
+                ratio_label = '极端'
+            elif iv_ratio > 1.3:
+                ratio_label = '警戒'
+            else:
+                ratio_label = '正常'
+            lines.append(f"IV_Ratio: {iv_ratio:.2f} ({ratio_label})")
+        else:
+            lines.append("IV_Ratio: 暂无数据")
 
         return "\n".join(lines)
 
     def build_sector_brief(self) -> str:
-        lines = ["【板块热度快报】"]
+        lines = ["【板块热度】"]
         top3 = self.sector_data.get('ffc_top3', [])
         if top3:
             names = "、".join(f"{name}({ffc:+.2f})" for name, ffc in top3)
-            lines.append(f"• 资金强度前3: {names}")
+            lines.append(f"• 资金强度TOP3: {names}")
         else:
             lines.append("• 板块强度数据暂缺")
 
@@ -224,7 +193,7 @@ class DigestBuilder:
         return "\n".join(lines)
 
     def build_action_advice(self) -> str:
-        """基于signal_mapper生成操作建议"""
+        """基于signal_mapper生成详细操作建议"""
         try:
             from src.volatility_radar.signal_mapper import map_signal
 
@@ -236,7 +205,7 @@ class DigestBuilder:
             if cn_vix is not None:
                 signal = map_signal(cn_vix, div_type, cn_chg)
                 lines = [
-                    "【操作建议】",
+                    "【详细操作建议】",
                     f"• 信号: {signal.signal_name} | 仓位建议: {signal.position_range[0]}-{signal.position_range[1]}%",
                     f"• 策略: {signal.strategy_text}",
                 ]
@@ -246,7 +215,7 @@ class DigestBuilder:
 
         # fallback: 原有逻辑
         risk = self.get_risk_level()
-        lines = ["【操作建议】"]
+        lines = ["【详细操作建议】"]
 
         if risk['label'] == '高':
             lines.append("• 持仓者: 卖Covered Call锁定收益，买Put当保险")
@@ -261,6 +230,7 @@ class DigestBuilder:
         return "\n".join(lines)
 
     def build_full_digest(self) -> str:
+        """结论先行结构的智能晨报"""
         trade_date = str(self.data.get('trade_date', ''))
         if len(trade_date) == 8:
             dt = datetime.strptime(trade_date, '%Y%m%d')
@@ -270,20 +240,20 @@ class DigestBuilder:
             date_str = trade_date
             weekday = ''
 
-        risk = self.get_risk_level()
-        iv_ratio = self.data.get('iv_ratio')
-
         parts = [
-            f"📊 波动率早报 | {date_str} 周{weekday}",
+            f"📊 智能晨报 | {date_str} 周{weekday}",
             "",
-            f"{risk['emoji']} 风险等级: {risk['label']} | IV_Ratio {iv_ratio:.2f} {'极端' if iv_ratio and iv_ratio > 1.5 else '警戒' if iv_ratio and iv_ratio > 1.3 else '正常'}",
+            "━" * 20,
             "",
-            "【今日要点】",
-            self.build_key_point(),
+            self._build_today_conclusion(),
             "",
-            self.build_iv_trend(),
+            "━" * 20,
+            "",
+            self._build_portfolio_section(),
             "",
             self.build_sector_brief(),
+            "",
+            self.build_iv_trend(),
             "",
             self.build_action_advice(),
             "",
@@ -292,26 +262,52 @@ class DigestBuilder:
             self._build_overnight_signals(),
         ]
 
-        # 追加组合管理信息（如启用）
-        portfolio_section = self._build_portfolio_section()
-        if portfolio_section:
-            parts.extend(["", portfolio_section])
-
         return "\n".join(parts)
 
     def _build_portfolio_section(self) -> str:
-        """构建组合管理摘要（晨报追加段）"""
+        """构建持仓状态段落（含止盈止损参考）"""
         try:
             from src.portfolio.portfolio_manager import PortfolioManager
             from src.portfolio.report_formatter import _format_portfolio_summary
 
             pm = PortfolioManager(project_root=self.project_root)
             summary = pm._get_summary()
-            lines = _format_portfolio_summary(summary)
+
+            # 获取持仓当前价格
+            current_prices = self._load_current_prices(summary.get('holdings', []))
+
+            lines = _format_portfolio_summary(summary, current_prices=current_prices)
             return "\n".join(lines)
         except Exception as e:
             logger.warning(f"加载组合信息失败: {e}")
             return ""
+
+    def _load_current_prices(self, holdings: List[Dict]) -> Dict[str, float]:
+        """尝试加载持仓的当前价格"""
+        prices: Dict[str, float] = {}
+        if not holdings:
+            return prices
+        try:
+            ts_codes = [h.get('ts_code', '') for h in holdings if h.get('ts_code')]
+            if not ts_codes:
+                return prices
+            with self.cm._get_connection(readonly=True) as conn:
+                placeholders = ','.join(['?'] * len(ts_codes))
+                df = pd.read_sql(
+                    f"SELECT ts_code, close FROM sw_daily "
+                    f"WHERE ts_code IN ({placeholders}) "
+                    f"ORDER BY trade_date DESC",
+                    conn,
+                    params=ts_codes,
+                )
+            if not df.empty:
+                # 每只取最新一行
+                latest = df.drop_duplicates(subset='ts_code', keep='first')
+                for _, row in latest.iterrows():
+                    prices[row['ts_code']] = float(row['close'])
+        except Exception as e:
+            logger.debug(f"加载当前价格失败: {e}")
+        return prices
 
     def _percentile(self, current_val: float) -> float:
         hist = self.data.get('iv_history', pd.DataFrame())
@@ -376,3 +372,143 @@ class DigestBuilder:
             return "\n".join(lines)
         except Exception:
             return ''
+
+    def _build_today_conclusion(self) -> str:
+        """生成'今日结论'段落 -- 结论先行，放在晨报最前面"""
+        lines = ["【今日结论】"]
+
+        # --- 1. 信号判断：是否有进场/加仓信号 ---
+        entry_signals = self._load_entry_signals()
+        if entry_signals:
+            lines.append("• 操作建议: 关注以下板块")
+            for sector_name, etf_code, z_score in entry_signals[:3]:
+                clean_code = etf_code.replace('.SH', '').replace('.SZ', '')
+                lines.append(
+                    f"  🟢 建议关注: {sector_name} ({clean_code}) Z-Score {z_score:+.2f}"
+                )
+            # 仓位建议
+            pos_range = self._get_position_range()
+            if pos_range:
+                lines.append(
+                    f"• 仓位建议: 建议仓位 {pos_range[0]}-{pos_range[1]}%"
+                )
+        else:
+            lines.append("• 操作建议: 建议空仓观望，不操作")
+            lines.append("⚪ 今日无明确方向信号，建议维持当前仓位不变")
+
+        # --- 2. 关注板块：从FFC TOP3取 ---
+        top3 = self.sector_data.get('ffc_top3', [])
+        if top3:
+            sector_names = "、".join(name for name, _ in top3[:3])
+            lines.append(f"• 关注板块: {sector_names}")
+
+        # --- 3. 持仓信号恶化检查 ---
+        warning = self._check_holding_warnings()
+        if warning:
+            lines.append(warning)
+
+        # --- 4. 风险环境 ---
+        cn_vix = self.data.get('cn_vix_composite', {}).get('cn_vix')
+        iv_ratio = self.data.get('iv_ratio')
+        cn_vix_str = f"{cn_vix:.2f}" if cn_vix is not None else "N/A"
+        iv_ratio_str = f"{iv_ratio:.2f}" if iv_ratio is not None else "N/A"
+
+        if cn_vix is not None:
+            if cn_vix >= 30:
+                env = "极端"
+            elif cn_vix >= 20:
+                env = "偏高"
+            else:
+                env = "正常"
+        else:
+            env = "未知"
+
+        lines.append(
+            f"• 风险环境: CN_VIX={cn_vix_str}, IV_Ratio={iv_ratio_str}, {env}"
+        )
+
+        return "\n".join(lines)
+
+    def _load_entry_signals(self) -> List:
+        """从short_signal_cache读取进场/加仓信号，返回 (sector_name, etf_code, z_score) 列表"""
+        try:
+            conn = self.cm._get_connection(readonly=True)
+            row = pd.read_sql(
+                "SELECT summary_json FROM short_signal_cache "
+                "ORDER BY trade_date DESC LIMIT 1",
+                conn
+            )
+            conn.close()
+
+            if row.empty:
+                return []
+
+            summary = json.loads(row.iloc[0]['summary_json'])
+            if not summary:
+                return []
+
+            results = []
+            for s in summary:
+                sig = s.get('signal', '')
+                if sig not in ('进场', '加仓'):
+                    continue
+                sector = s.get('sector', '')
+                z = s.get('z')
+                if z is None:
+                    z = 0.0
+                etfs = s.get('etfs', [])
+                etf_code = etfs[0] if etfs else ''
+                results.append((sector, etf_code, float(z)))
+
+            # 按Z-Score绝对值降序
+            results.sort(key=lambda x: abs(x[2]), reverse=True)
+            return results
+        except Exception:
+            return []
+
+    def _get_position_range(self) -> Optional[tuple]:
+        """获取仓位建议区间"""
+        try:
+            from src.volatility_radar.signal_mapper import map_signal
+
+            cn_vix = self.data.get('cn_vix_composite', {}).get('cn_vix')
+            linkage = self.data.get('linkage', {})
+            div_type = linkage.get('divergence_type', 'neutral')
+            cn_chg = linkage.get('cn_vix_weekly_chg', 0.0) if linkage else 0.0
+
+            if cn_vix is not None:
+                signal = map_signal(cn_vix, div_type, cn_chg)
+                return signal.position_range
+        except Exception:
+            pass
+        return None
+
+    def _check_holding_warnings(self) -> str:
+        """检查是否有信号恶化的持仓"""
+        try:
+            from src.portfolio.portfolio_manager import PortfolioManager
+
+            pm = PortfolioManager(project_root=self.project_root)
+            summary = pm._get_summary()
+            holdings = summary.get('holdings', [])
+
+            _signal_level = {
+                '进场': 3, '加仓': 4, '持有': 2,
+                '关注': 1, '观望': 0, '减仓': -1, '出场': -2,
+            }
+
+            warnings = []
+            for h in holdings:
+                entry_sig = h.get('entry_signal', '')
+                cur_sig = h.get('current_signal', '')
+                name = h.get('name', h.get('ts_code', ''))
+                entry_level = _signal_level.get(entry_sig, 0)
+                cur_level = _signal_level.get(cur_sig, 0)
+                if cur_level < entry_level and cur_sig in ('减仓', '出场'):
+                    warnings.append(f"⚠️ {name} 信号从{entry_sig}降至{cur_sig}，注意风险")
+
+            if warnings:
+                return "• " + "; ".join(warnings)
+        except Exception:
+            pass
+        return ""

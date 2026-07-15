@@ -17,6 +17,14 @@ sys.path.insert(0, str(project_root / 'src'))
 from loguru import logger
 from utils import load_config, setup_logger
 
+# 顶层导入所有阶段需要的模块，避免延迟导入时的同名文件冲突
+from morning_report import MorningReport
+from short_signal.signal_builder import ShortSignalBuilder
+from daily_digest.pusher import TelegramPusher
+from portfolio.portfolio_manager import PortfolioManager
+from portfolio.signal_tracker import SignalTracker
+from portfolio.report_formatter import ReportFormatter
+
 
 def run_pipeline(target_date: str = None):
     """执行完整数据流水线"""
@@ -79,7 +87,6 @@ def run_pipeline(target_date: str = None):
     # ===== 阶段3: 生成报告 =====
     logger.info("\n【阶段3/4】生成 morning_report...")
     try:
-        from morning_report import MorningReport
         mr = MorningReport()
         report_path = mr.run(target_date)
         logger.info(f"✓ 报告已生成: {report_path}")
@@ -89,12 +96,6 @@ def run_pipeline(target_date: str = None):
     # ===== 阶段4: 组合管理 + 短线信号推送 =====
     logger.info("\n【阶段4/4】组合管理 + 短线信号推送...")
     try:
-        from short_signal.signal_builder import ShortSignalBuilder
-        from daily_digest.pusher import TelegramPusher
-        from portfolio.portfolio_manager import PortfolioManager
-        from portfolio.signal_tracker import SignalTracker
-        from portfolio.report_formatter import ReportFormatter
-
         ss_cfg = config.get('daily_digest', {}).get('short_signal', {})
         tg_cfg = config.get('daily_digest', {}).get('telegram', {})
         pusher = TelegramPusher(

@@ -1,17 +1,33 @@
 """每日波动率早报 Telegram 推送入口 — 由Windows任务计划08:00触发"""
 import sys
+import traceback
 from pathlib import Path
+from datetime import datetime
 
 project_root = Path(__file__).parent.parent.absolute()
 sys.path.insert(0, str(project_root))
 sys.path.insert(0, str(project_root / 'src'))
 
-from loguru import logger
-from src.daily_digest.digest_builder import DigestBuilder
-from src.daily_digest.pusher import TelegramPusher
+# 在 logger 初始化之前捕获所有导入错误，写入文件确保可见
+try:
+    from loguru import logger
+    from src.daily_digest.digest_builder import DigestBuilder
+    from src.daily_digest.pusher import TelegramPusher
+except Exception:
+    _err_log = project_root / 'logs' / 'digest_import_error.log'
+    _err_log.parent.mkdir(parents=True, exist_ok=True)
+    with open(_err_log, 'a', encoding='utf-8') as f:
+        f.write(f"[{datetime.now()}] IMPORT FAILED:\n")
+        f.write(traceback.format_exc())
+        f.write(f"\nsys.path[:3]={sys.path[:3]}\n")
+        f.write(f"sys.executable={sys.executable}\n\n")
+    sys.exit(2)
 
 logger.remove()
 logger.add(sys.stdout, level="INFO")
+# 同时写入文件，确保任务计划环境也有日志
+_log_file = project_root / 'logs' / 'scheduler.log'
+logger.add(str(_log_file), level="INFO", encoding='utf-8')
 
 
 def load_config():
