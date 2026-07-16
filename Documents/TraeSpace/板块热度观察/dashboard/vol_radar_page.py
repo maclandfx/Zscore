@@ -114,9 +114,9 @@ def load_vol_data(cache_manager, trade_date=None):
                     'trade_date': None,
                 }
             effective_date = latest_df['trade_date'].max()
-            # 用 start_date 过滤最近30天
+            # 用 sort_values + tail 替代 nlargest（trade_date是字符串类型）
             if len(latest_df) > 30:
-                latest_df = latest_df.nlargest(30, 'trade_date')
+                latest_df = latest_df.sort_values('trade_date').tail(30)
             iv_history = latest_df.sort_values('trade_date')
         else:
             iv_history = read_vol_table(conn, 'iv_ratio_history', start_date=trade_date)
@@ -126,7 +126,7 @@ def load_vol_data(cache_manager, trade_date=None):
         # 读取 vix_daily_cache 最近5天
         vix_history = read_vol_table(conn, 'vix_daily_cache')
         if not vix_history.empty and len(vix_history) > 10:
-            vix_history = vix_history.nlargest(10, 'trade_date')
+            vix_history = vix_history.sort_values('trade_date').tail(10)
         vix_history = vix_history.sort_values(['trade_date', 'symbol'])
 
     except Exception:
