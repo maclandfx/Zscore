@@ -307,3 +307,65 @@ class TestGenerateReport:
         report = generate_report(data)
         assert '# 全球波动率雷达日报' in report
         assert '信号灯' in report
+
+    def test_nan_values_show_na(self):
+        """NaN 输入时信号灯显示 N/A"""
+        import math
+        data = {
+            'iv_ratio': float('nan'),
+            'vxn_vix': float('nan'),
+            'term_structure': 0.95,
+            'cross_market': 'sync',
+        }
+        result = generate_signal_lights(data)
+        assert '⚪ IV_Ratio: N/A' in result
+        assert '⚪ VXN/VIX: N/A' in result
+        assert '🟢' in result  # term_structure=0.95 -> green
+        assert 'nan' not in result  # 不应出现裸的 nan 字样
+
+    def test_nan_vix_vxn_in_comparison_table(self):
+        """对比表中 VXN=NaN 时显示 N/A"""
+        import math
+        data = _full_report_data(vxn=float('nan'))
+        report = generate_report(data)
+        assert 'VXN=N/A' in report or 'N/A' in report
+        assert 'nan' not in report.lower()  # 不应出现裸的 nan 字样
+
+
+# ---------------------------------------------------------------------------
+# 审计修复测试: step7 硬编码默认值 + 对比表保护
+# ---------------------------------------------------------------------------
+
+class TestRadarReportAuditFixes:
+    """审计修复: cross_market sync 待验证 + vix=0 对比表"""
+
+    def test_cross_market_sync_shows_pending(self):
+        """当 cross_market='sync' 时在信号灯中标注(待验证)"""
+        data = {
+            'iv_ratio': 1.1,
+            'vxn_vix': 1.1,
+            'term_structure': 0.95,
+            'cross_market': 'sync',
+            '_cross_market_verified': False,
+        }
+        result = generate_signal_lights(data)
+        assert '待验证' in result
+
+    def test_cross_market_sync_verified_no_pending(self):
+        """当 cross_market='sync' 且已验证时，不标注(待验证)"""
+        data = {
+            'iv_ratio': 1.1,
+            'vxn_vix': 1.1,
+            'term_structure': 0.95,
+            'cross_market': 'sync',
+            '_cross_market_verified': True,
+        }
+        result = generate_signal_lights(data)
+        assert '待验证' not in result
+
+    def test_empty_vix_show_na_in_comparison(self):
+        """vix=0 时对比表正确显示 N/A 而非 0.00"""
+        data = _full_report_data(vix=0, vxn=0)
+        report = generate_report(data)
+        # vix=0 时，VIX应显示为 N/A（因为 0 被视为无效值）
+        assert 'VIX=N/A' in report

@@ -379,8 +379,10 @@ class BiyingDataFetcher:
             license: 必盈数据license
         """
         config = load_config()
-        self.license = license or config['api']['biying']['license']
-        self.base_url = config['api']['biying']['base_url']
+        biying_cfg = config['api']['biying']
+        # 兼容 licence/license 两种拼写
+        self.license = license or biying_cfg.get('license') or biying_cfg.get('licence')
+        self.base_url = biying_cfg['base_url']
         logger.info("必盈数据API初始化成功")
     
     def _request(self, endpoint: str) -> dict:

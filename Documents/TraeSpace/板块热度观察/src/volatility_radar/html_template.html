@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#eff6ff" id="meta-theme-color">
+  <meta name="description" content="全球波动率雷达 — A股ETF期权IV与美股VIX/VXN跨市场波动率监测">
+  <title>全球波动率雷达</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <style>
+    :root {
+      --bg-page: #eff6ff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f0f7ff;
+      --bg-signal: #dbeafe;
+      --text-primary: #1e293b;
+      --text-secondary: #475569;
+      --text-tertiary: #94a3b8;
+      --border-color: #dbeafe;
+      --accent-blue: #2563eb;
+      --accent-green: #22c55e;
+      --accent-yellow: #f59e0b;
+      --accent-red: #ef4444;
+      --accent-cyan: #06b6d4;
+      --shadow: 0 2px 8px rgba(37,99,235,0.08);
+      --shadow-hover: 0 4px 20px rgba(37,99,235,0.12);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-primary);
+      line-height: 1.6;
+      min-height: 100vh;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .skip-link {
+      position: absolute; top: -40px; left: 0;
+      background: var(--accent-blue); color: #fff;
+      padding: 8px 16px; z-index: 10000;
+      transition: top 0.2s ease; border-radius: 0 0 6px 0;
+    }
+    .skip-link:focus { top: 0; }
+    header {
+      padding: 16px 24px; border-bottom: 1px solid var(--border-color);
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 12px; background: var(--bg-card);
+    }
+    h1 {
+      font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em;
+      text-wrap: balance; display: flex; align-items: center; gap: 8px;
+    }
+    h1 svg { width: 22px; height: 22px; color: var(--accent-blue); }
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .timestamp {
+      color: var(--text-secondary); font-size: 0.8125rem;
+      font-variant-numeric: tabular-nums;
+    }
+    main { max-width: 1200px; margin: 0 auto; padding: 20px 24px; }
+    .signal-bar {
+      display: flex; flex-wrap: wrap; gap: 12px;
+      background: var(--bg-signal); border: 1px solid var(--border-color);
+      border-radius: 12px; padding: 16px; margin-bottom: 16px;
+    }
+    .signal-item { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 160px; }
+    .signal-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+    .signal-dot.green { background: var(--accent-green); }
+    .signal-dot.yellow { background: var(--accent-yellow); }
+    .signal-dot.red { background: var(--accent-red); }
+    .signal-dot.gray { background: var(--text-tertiary); }
+    .signal-label { font-size: 0.75rem; color: var(--text-secondary); }
+    .signal-value { font-size: 1.0625rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+    .signal-threshold { font-size: 0.6875rem; color: var(--text-tertiary); }
+    .signal-divider { width: 1px; background: var(--border-color); align-self: stretch; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border-color);
+      border-radius: 12px; padding: 16px; margin-bottom: 16px;
+      box-shadow: var(--shadow);
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .card:hover { box-shadow: var(--shadow-hover); }
+    .card-title {
+      font-size: 0.9375rem; font-weight: 600; margin-bottom: 12px;
+      color: var(--text-primary); display: flex; align-items: center; gap: 8px;
+      text-wrap: balance;
+    }
+    .card-title svg { width: 16px; height: 16px; color: var(--accent-blue); flex-shrink: 0; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .chart-container { width: 100%; }
+    .table-wrapper { overflow-x: auto; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; }
+    thead { background: var(--bg-page); }
+    th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border-color); }
+    th { font-weight: 600; color: var(--text-secondary); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+    td { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+    tbody tr:hover { background: var(--bg-card-hover); }
+    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 12px; font-size: 0.6875rem; font-weight: 600; }
+    .badge-green { background: rgba(34,197,94,0.12); color: var(--accent-green); }
+    .badge-yellow { background: rgba(245,158,11,0.12); color: var(--accent-yellow); }
+    .badge-red { background: rgba(239,68,68,0.12); color: var(--accent-red); }
+    .alert-card { border-radius: 10px; padding: 12px 16px; display: flex; align-items: flex-start; gap: 10px; }
+    .alert-green { background: rgba(34,197,94,0.08); border-left: 3px solid var(--accent-green); }
+    .alert-yellow { background: rgba(245,158,11,0.08); border-left: 3px solid var(--accent-yellow); }
+    .alert-red { background: rgba(239,68,68,0.08); border-left: 3px solid var(--accent-red); }
+    .alert-title { font-weight: 600; font-size: 0.8125rem; margin-bottom: 2px; }
+    .alert-desc { font-size: 0.75rem; color: var(--text-secondary); }
+    /* ===== 解读与操作提示 ===== */
+    .insight-list { display: flex; flex-direction: column; gap: 8px; }
+    .insight-item { display: flex; align-items: flex-start; gap: 8px; font-size: 0.8125rem; line-height: 1.5; }
+    .insight-item.red { color: var(--accent-red); }
+    .insight-item.yellow { color: var(--accent-yellow); }
+    .insight-item.green { color: var(--accent-green); }
+    .insight-badge { flex-shrink: 0; font-size: 0.875rem; }
+    .insight-item span:last-child { color: var(--text-primary); }
+    .insight-summary {
+      margin-top: 10px; padding: 10px 14px; border-radius: 8px;
+      background: var(--bg-page); border: 1px solid var(--border-color);
+      font-size: 0.8125rem; line-height: 1.6; color: var(--text-primary);
+    }
+    footer { text-align: center; padding: 20px; color: var(--text-tertiary); font-size: 0.75rem; border-top: 1px solid var(--border-color); }
+    .tz-note { font-size: 0.6875rem; color: var(--text-tertiary); margin-left: 4px; }
+    @media (max-width: 768px) {
+      header { padding: 12px 16px; }
+      h1 { font-size: 1.0625rem; }
+      main { padding: 12px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .signal-bar { gap: 8px; padding: 12px; }
+      .signal-item { min-width: 130px; }
+      .signal-divider { display: none; }
+      th, td { padding: 6px 8px; }
+      .hide-mobile { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent-blue); outline-offset: 2px; border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳转到主内容</a>
+
+  <header>
+    <h1>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="2" y1="12" x2="22" y2="12"/>
+        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+      </svg>
+      全球波动率雷达
+    </h1>
+    <div class="header-right">
+      <span class="timestamp" aria-live="polite" id="timestamp">数据时间: {{ trade_date }}</span>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- 1. 信号灯条 -->
+    <section aria-label="波动率信号灯">
+      <div class="signal-bar" role="group" aria-label="波动率信号灯">
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.iv_ratio.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">IV_Ratio</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.iv_ratio.value }}</div>
+            <div class="signal-threshold">&lt;1.3 绿 / 1.3-1.5 黄 / &gt;1.5 红</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.vxn_vix.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">VXN / VIX</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.vxn_vix.value }}</div>
+            <div class="signal-threshold">&lt;1.2 绿 / 1.2-1.3 黄 / &gt;1.3 红</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.term_structure.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">期限结构</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.term_structure.value }}</div>
+            <div class="signal-threshold">&lt;1.0 绿 / 1.0-1.1 黄 / &gt;1.1 红</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.cross_market.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">跨市场联动</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.cross_market.value }}</div>
+            <div class="signal-threshold">同步/独立 绿 / 轻微背离 黄</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.cn_vix.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">中国VIX</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.cn_vix.value }}</div>
+            <div class="signal-threshold">&lt;15 绿 / 15-25 黄 / &gt;25 红</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.skew.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">SKEW</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.skew.value }}</div>
+            <div class="signal-threshold">&lt;120 绿 / 120-150 黄 / &gt;150 红</div>
+          </div>
+        </div>
+        <div class="signal-divider"></div>
+        <div class="signal-item">
+          <div class="signal-dot {{ signal_lights.linkage_corr.color }}" aria-hidden="true"></div>
+          <div>
+            <div class="signal-label">中美联动</div>
+            <div class="signal-value" aria-live="polite">{{ signal_lights.linkage_corr.value }}</div>
+            <div class="signal-threshold">|corr|&lt;0.3 黄 / &gt;0.7 红</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 总评与操作提示 -->
+    <section class="card" aria-labelledby="title-insight">
+      <h2 id="title-insight" class="card-title">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="16" x2="12" y2="12"/>
+          <line x1="12" y1="8" x2="12.01" y2="8"/>
+        </svg>
+        总评与操作提示
+      </h2>
+      <div class="insight-list">
+        {% for item in insight.insight_items %}
+        <div class="insight-item {{ item.color }}">
+          <span class="insight-badge">{{ item.emoji }}</span>
+          <span>{{ item.text }}</span>
+        </div>
+        {% endfor %}
+        <div class="insight-summary">
+          {{ insight.summary }}
+        </div>
+      </div>
+      {% if insight.action_items %}
+      <div class="action-list" style="margin-top:14px;border-top:1px solid #e2e8f0;padding-top:14px">
+        <div style="font-size:0.8125rem;font-weight:600;color:#475569;margin-bottom:8px;display:flex;align-items:center;gap:6px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          期权操作建议
+        </div>
+        {% for action in insight.action_items %}
+        <div class="action-item" style="font-size:0.8125rem;padding:8px 12px;border-radius:8px;margin-bottom:6px;background:
+          {% if action.color == 'red' %}rgba(239,68,68,0.06);border-left:3px solid #ef4444
+          {% elif action.color == 'yellow' %}rgba(245,158,11,0.06);border-left:3px solid #f59e0b
+          {% else %}rgba(34,197,94,0.06);border-left:3px solid #22c55e{% endif %};
+          color:#334155;line-height:1.6">
+          {{ action.text }}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+
+    <!-- 3. 雷达图 -->
+    <section class="card" aria-labelledby="title-radar">
+      <h2 id="title-radar" class="card-title">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/>
+          <line x1="12" y1="2" x2="12" y2="22"/>
+          <line x1="2" y1="8.5" x2="22" y2="15.5"/>
+          <line x1="22" y1="8.5" x2="2" y2="15.5"/>
+        </svg>
+        波动率雷达图
+      </h2>
+      <div id="chart-radar" class="chart-container" style="height: 400px;"></div>
+    </section>
+
+    <!-- 4. 多线历史趋势图 (3年) -->
+    <section class="card" aria-labelledby="title-trend">
+      <h2 id="title-trend" class="card-title">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+        </svg>
+        波动率历史趋势 (3年)
+      </h2>
+      <div id="chart-trend" class="chart-container" style="height: 380px;"></div>
+    </section>
+
+    <!-- 5. 双列: IV对比 + A股vs美股 -->
+    <div class="grid-2">
+      <section class="card" aria-labelledby="title-iv-comp">
+        <h2 id="title-iv-comp" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <path d="M3 9h18M9 21V9"/>
+          </svg>
+          IV对比 (当日截面)
+        </h2>
+        <div id="chart-iv-comp" class="chart-container" style="height: 300px;"></div>
+      </section>
+
+      <section class="card" aria-labelledby="title-comparison">
+        <h2 id="title-comparison" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+          </svg>
+          A股 vs 美股
+        </h2>
+        <div class="table-wrapper">
+          <table role="table" aria-label="A股与美股波动率对比">
+            <thead>
+              <tr><th scope="col">指标</th><th scope="col">A股</th><th scope="col">美股</th><th scope="col">比值</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>IV_Ratio / VXN_VIX</td><td>{{ comparison.iv_ratio_str }}</td><td>{{ comparison.vxn_vix_str }}</td><td><span class="badge badge-{{ comparison.ratio_color }}">{{ comparison.ratio_str }}</span></td></tr>
+              <tr><td>科创50IV / VIX</td><td>—</td><td>VIX={{ comparison.vix_str }}<span class="tz-note">(美东)</span></td><td>—</td></tr>
+              <tr><td>VXN</td><td>—</td><td>{{ comparison.vxn_str }}<span class="tz-note">(美东)</span></td><td>—</td></tr>
+              <tr><td>CN_VIX / VIX</td><td><span class="badge badge-{{ comparison.cn_vix_color }}">{{ comparison.cn_vix_str }}</span></td><td>VIX={{ comparison.vix_str }}</td><td>{{ comparison.cn_vix_vs_vix_str }}</td></tr>
+              <tr><td>SKEW</td><td>—</td><td><span class="badge badge-{{ comparison.skew_color }}">{{ comparison.skew_str }}</span></td><td>—</td></tr>
+              <tr><td>VVIX</td><td>—</td><td>{{ comparison.vvix_str }}</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 6. A股波动率矩阵 -->
+    <section class="card" aria-labelledby="title-matrix">
+      <h2 id="title-matrix" class="card-title">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <line x1="3" y1="9" x2="21" y2="9"/>
+          <line x1="3" y1="15" x2="21" y2="15"/>
+          <line x1="12" y1="3" x2="12" y2="21"/>
+        </svg>
+        A股波动率矩阵
+      </h2>
+      <div class="table-wrapper">
+        <table role="table" aria-label="A股ETF期权IV矩阵">
+          <thead>
+            <tr>
+              <th scope="col">ETF</th>
+              <th scope="col">ATM Put IV</th>
+              <th scope="col" class="hide-mobile">合约月份</th>
+              <th scope="col">T(天)</th>
+              <th scope="col">现货价</th>
+              <th scope="col" class="hide-mobile">行权价</th>
+              <th scope="col">数据质量</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in iv_matrix %}
+            <tr>
+              <td>{{ row.etf }}</td>
+              <td>{{ row.atm_put_iv }}</td>
+              <td class="hide-mobile">{{ row.contract_month }}</td>
+              <td>{{ row.t_days }}</td>
+              <td>{{ row.spot }}</td>
+              <td class="hide-mobile">{{ row.strike }}</td>
+              <td><span class="badge badge-{{ row.quality_color }}">{{ row.quality }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6.5 中美联动 + 决策信号 -->
+    <div class="grid-2">
+      <section class="card" aria-labelledby="title-linkage">
+        <h2 id="title-linkage" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+          </svg>
+          中美联动分析
+        </h2>
+        <div id="chart-linkage" class="chart-container" style="height: 250px;"></div>
+        {% if linkage and linkage.divergence_type is defined %}
+        <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;">
+          <span class="badge badge-{% if linkage.divergence_type == 'global_panic' or linkage.divergence_type == 'cn_risk_us_calm' %}red{% elif linkage.divergence_type == 'us_shock_cn_calm' %}yellow{% else %}green{% endif %}">
+            {{ linkage.divergence_type | replace('us_shock_cn_calm', '美冲击中平稳') | replace('cn_risk_us_calm', '中风险美平稳') | replace('global_panic', '全球恐慌') | replace('global_riskon', '全球风险偏好回升') | replace('rotation_to_cn', '资金轮动至A股') | replace('neutral', '无明显背离') }}
+          </span>
+          <span class="badge badge-{% if linkage.regime is defined and linkage.regime == 'high_sync' %}yellow{% elif linkage.regime is defined and linkage.regime == 'divergent' %}red{% else %}green{% endif %}">
+            {% if linkage.regime is defined and linkage.regime == 'high_sync' %}高度联动{% elif linkage.regime is defined and linkage.regime == 'divergent' %}联动断裂{% else %}中等联动{% endif %}
+          </span>
+          {% if linkage.corr_60d is defined and linkage.corr_60d != None %}
+          <span style="font-size:0.75rem;color:var(--text-secondary)">60日相关性: {{ "%.2f"|format(linkage.corr_60d) }}</span>
+          {% endif %}
+          {% if linkage.corr_120d is defined and linkage.corr_120d != None %}
+          <span style="font-size:0.75rem;color:var(--text-secondary)">120日相关性: {{ "%.2f"|format(linkage.corr_120d) }}</span>
+          {% endif %}
+        </div>
+        {% else %}
+        <div class="alert-card alert-yellow" role="status">
+          <div>
+            <div class="alert-title" style="color:var(--accent-yellow);">联动数据暂缺</div>
+            <div class="alert-desc">中美联动分析需要CN_VIX和VIX至少60个交易日历史数据。</div>
+          </div>
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="card" aria-labelledby="title-signal">
+        <h2 id="title-signal" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 8v4l3 3"/>
+          </svg>
+          决策信号
+        </h2>
+        {% if cn_vix is defined and cn_vix != None %}
+        <div style="text-align:center;padding:16px 0;">
+          <div style="font-size:2rem;font-weight:800;color:
+            {% if cn_vix > 30 %}var(--accent-red)
+            {% elif cn_vix > 25 %}var(--accent-yellow)
+            {% elif cn_vix > 15 %}var(--accent-blue)
+            {% else %}var(--accent-green)
+            {% endif %};
+            font-variant-numeric:tabular-nums;">
+            {{ "%.1f"|format(cn_vix) }}%
+          </div>
+          <div style="font-size:0.8125rem;color:var(--text-secondary);margin-top:4px;">中国VIX 综合波动率指数</div>
+        </div>
+        <div class="table-wrapper" style="margin-top:8px;">
+          <table role="table" aria-label="CN_VIX分ETF详情">
+            <thead><tr><th scope="col">ETF</th><th scope="col">VIX</th></tr></thead>
+            <tbody>
+              {% if kechuang_vix is defined and kechuang_vix != None %}
+              <tr><td>科创50ETF</td><td>{{ "%.1f"|format(kechuang_vix) }}%</td></tr>
+              {% endif %}
+              {% if hs300_vix is defined and hs300_vix != None %}
+              <tr><td>沪深300ETF</td><td>{{ "%.1f"|format(hs300_vix) }}%</td></tr>
+              {% endif %}
+              {% if etf50_vix is defined and etf50_vix != None %}
+              <tr><td>50ETF</td><td>{{ "%.1f"|format(etf50_vix) }}%</td></tr>
+              {% endif %}
+            </tbody>
+          </table>
+        </div>
+        {% if skew is defined and skew != None or vvix is defined and vvix != None %}
+        <div style="margin-top:12px;display:flex;gap:16px;justify-content:center;font-size:0.8125rem;color:var(--text-secondary);">
+          {% if skew is defined and skew != None %}
+          <span>SKEW: <b>{{ "%.0f"|format(skew) }}</b></span>
+          {% endif %}
+          {% if vvix is defined and vvix != None %}
+          <span>VVIX: <b>{{ "%.1f"|format(vvix) }}</b></span>
+          {% endif %}
+        </div>
+        {% endif %}
+        {% else %}
+        <div class="alert-card alert-yellow" role="status">
+          <div>
+            <div class="alert-title" style="color:var(--accent-yellow);">CN_VIX 数据暂缺</div>
+            <div class="alert-desc">中国VIX计算需要ETF期权数据，请确认 daily_update 已成功运行。</div>
+          </div>
+        </div>
+        {% endif %}
+      </section>
+    </div>
+
+    <!-- 7. 背离信号 + 数据新鲜度 -->
+    <div class="grid-2">
+      <section class="card" aria-labelledby="title-divergence">
+        <h2 id="title-divergence" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          背离信号
+        </h2>
+        {% if linkage and linkage.divergence_type is defined and linkage.divergence_type != 'neutral' %}
+        <div class="alert-card alert-{% if linkage.divergence_type == 'global_panic' or linkage.divergence_type == 'cn_risk_us_calm' %}red{% else %}yellow{% endif %}" role="status">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;color:
+            {% if linkage.divergence_type == 'global_panic' or linkage.divergence_type == 'cn_risk_us_calm' %}var(--accent-red)
+            {% else %}var(--accent-yellow)
+            {% endif %};flex-shrink:0;margin-top:1px;">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          <div>
+            <div class="alert-title" style="color:
+              {% if linkage.divergence_type == 'global_panic' or linkage.divergence_type == 'cn_risk_us_calm' %}var(--accent-red)
+              {% else %}var(--accent-yellow)
+              {% endif %};">
+              {{ linkage.divergence_type | replace('us_shock_cn_calm', '美冲击中平稳') | replace('cn_risk_us_calm', '中风险美平稳') | replace('global_panic', '全球恐慌') | replace('rotation_to_cn', '资金轮动至A股') }}
+            </div>
+            <div class="alert-desc">
+              {% if linkage.divergence_type == 'us_shock_cn_calm' %}美股VIX大幅波动但A股保持平稳，A股呈现独立韧性，关注内需和自主可控赛道。
+              {% elif linkage.divergence_type == 'cn_risk_us_calm' %}A股VIX飙升但美股平静，国内结构性风险突出，需重点对冲A股敞口。
+              {% elif linkage.divergence_type == 'global_panic' %}中美VIX同时大幅波动，全球系统性风险升级，建议降仓至防御水平。
+              {% elif linkage.divergence_type == 'rotation_to_cn' %}资金从美股向A股持续轮动，增配A股、港股核心资产。
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        {% else %}
+        <div class="alert-card alert-green" role="status">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;color:var(--accent-green);flex-shrink:0;margin-top:1px;">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+          <div>
+            <div class="alert-title" style="color:var(--accent-green);">暂无背离信号</div>
+            <div class="alert-desc">中美VIX走势未出现显著背离，联动关系正常。</div>
+          </div>
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="card" aria-labelledby="title-freshness">
+        <h2 id="title-freshness" class="card-title">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <polyline points="12 6 12 12 16 14"/>
+          </svg>
+          数据新鲜度
+        </h2>
+        <div class="table-wrapper">
+          <table role="table" aria-label="数据新鲜度状态">
+            <thead><tr><th scope="col">数据表</th><th scope="col">最新日期</th><th scope="col">状态</th></tr></thead>
+            <tbody>
+              {% for row in freshness %}
+              <tr><td>{{ row.table }}</td><td>{{ row.date }}</td><td><span class="badge badge-{{ row.color }}">{{ row.status }}</span></td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <p>全球波动率雷达 · 数据来源: Tushare / yfinance · 自动生成于 {{ generated_at }}</p>
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js" defer></script>
+  <script>
+    // ===== 数据 =====
+    var dashboardData = {
+      tradeDate: "{{ trade_date }}",
+      radarValues: {{ radar_values | tojson }},
+      radarRaw: {{ radar_raw | safe }},
+      ivMatrix: {{ iv_matrix | tojson | safe }},
+      vix: {{ vix }},
+      vxn: {{ vxn }},
+      ivTrendHistory: {{ iv_trend_history | tojson | safe }},
+      linkageData: {{ linkage_history_json | safe }},
+      cnVixData: {{ cn_vix_history_json | safe }}
+    };
+
+    // ===== 主题 =====
+    // 图表主题（仅亮色）
+    var t = { textPri: '#1e293b', textSec: '#475569', border: '#dbeafe', split: '#f1f5f9', bg: '#ffffff' };
+    var charts = {};
+
+    function updateChartsTheme() {
+      ['trend', 'ivcomp'].forEach(function(key) {
+        if (charts[key]) {
+          charts[key].setOption({
+            xAxis: { axisLabel: { color: t.textSec }, axisLine: { lineStyle: { color: t.border } } },
+            yAxis: { axisLabel: { color: t.textSec }, splitLine: { lineStyle: { color: t.split } }, axisLine: { lineStyle: { color: t.border } }, nameTextStyle: { color: t.textSec } },
+            tooltip: { backgroundColor: t.bg, borderColor: t.border, textStyle: { color: t.textPri } },
+            legend: { textStyle: { color: t.textSec } }
+          });
+        }
+      });
+      if (charts.radar) {
+        charts.radar.setOption({
+          tooltip: { backgroundColor: t.bg, borderColor: t.border, textStyle: { color: t.textPri } },
+          radar: { axisName: { color: t.textPri } }
+        });
+      }
+    }
+
+    // ===== ECharts 初始化 =====
+    function initCharts() {
+      if (typeof echarts === 'undefined') return;
+
+      // --- 雷达图 ---
+      var radarEl = document.getElementById('chart-radar');
+      if (radarEl) {
+        charts.radar = echarts.init(radarEl);
+        charts.radar.setOption({
+          backgroundColor: 'transparent',
+          tooltip: {
+            trigger: 'item',
+            formatter: function(params) {
+              var names = ['IV_Ratio', 'VXN/VIX', '期限结构', '跨市场联动', '科创50IV/VIX', '跨市场分歧'];
+              var html = '<div style="font-size:12px;">';
+              names.forEach(function(n, i) {
+                html += n + ': <b>' + dashboardData.radarRaw[i] + '</b> (评分:' + dashboardData.radarValues[i] + ')<br>';
+              });
+              return html + '</div>';
+            }
+          },
+          radar: {
+            center: ['50%', '52%'], radius: '65%', shape: 'polygon', splitNumber: 3,
+            indicator: [
+              { name: 'IV_Ratio', max: 100 }, { name: 'VXN/VIX', max: 100 },
+              { name: '期限结构', max: 100 }, { name: '跨市场联动', max: 100 },
+              { name: '科创50IV/VIX', max: 100 }, { name: '跨市场分歧', max: 100 }
+            ],
+            axisName: { color: t.textPri, fontSize: 12, fontWeight: 600 },
+            splitLine: { lineStyle: { color: ['rgba(37,99,235,0.1)', 'rgba(37,99,235,0.15)', 'rgba(37,99,235,0.2)'] } },
+            splitArea: { show: true, areaStyle: { color: ['rgba(34,197,94,0.06)', 'rgba(245,158,11,0.06)', 'rgba(239,68,68,0.08)'] } },
+            axisLine: { lineStyle: { color: 'rgba(37,99,235,0.15)' } }
+          },
+          series: [
+            { type: 'radar', data: [{ value: [33,33,33,33,33,33], name: '警戒线' }],
+              lineStyle: { color: 'rgba(245,158,11,0.4)', type: 'dashed', width: 1 },
+              areaStyle: { color: 'transparent' }, symbol: 'none', z: 1 },
+            { type: 'radar', data: [{ value: [66,66,66,66,66,66], name: '极端线' }],
+              lineStyle: { color: 'rgba(239,68,68,0.4)', type: 'dashed', width: 1 },
+              areaStyle: { color: 'transparent' }, symbol: 'none', z: 1 },
+            { type: 'radar',
+              data: [{
+                value: dashboardData.radarValues, name: '当前波动率',
+                symbol: 'circle', symbolSize: 8,
+                lineStyle: { color: '#2563eb', width: 2.5 },
+                itemStyle: { color: '#2563eb', borderColor: '#fff', borderWidth: 2 },
+                areaStyle: { color: 'rgba(37,99,235,0.2)' },
+                label: {
+                  show: true,
+                  formatter: function(p) { return dashboardData.radarRaw[p.dimensionIndex]; },
+                  color: '#2563eb', fontSize: 11, fontWeight: 700,
+                  backgroundColor: 'rgba(255,255,255,0.9)', borderColor: '#2563eb', borderWidth: 1,
+                  borderRadius: 4, padding: [2, 5]
+                }
+              }],
+              z: 10
+            }
+          ]
+        });
+
+        // --- 维度状态速览条 ---
+        (function() {
+          var names = ['IV_Ratio', 'VXN/VIX', '期限结构', '跨市场联动', '科创50IV/VIX', '跨市场分歧'];
+          var vals = dashboardData.radarValues;
+          var raws = dashboardData.radarRaw;
+          var container = document.getElementById('chart-radar');
+          if (!container || vals.length < 6) return;
+
+          var bar = document.createElement('div');
+          bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;justify-content:center';
+          names.forEach(function(n, i) {
+            var v = vals[i];
+            var color = v < 33 ? '#22c55e' : (v <= 66 ? '#f59e0b' : '#ef4444');
+            var tag = v < 33 ? '安全' : (v <= 66 ? '警戒' : '极端');
+            var chip = document.createElement('span');
+            chip.style.cssText = 'font-size:0.6875rem;padding:2px 8px;border-radius:12px;border:1px solid ' + color + ';color:' + color + ';background:' + color + '12';
+            chip.textContent = n + ' ' + raws[i] + '(' + tag + ')';
+            bar.appendChild(chip);
+          });
+          container.parentElement.appendChild(bar);
+        })();
+      }
+
+      // --- 多线历史趋势图 (3年) ---
+      var trendEl = document.getElementById('chart-trend');
+      if (trendEl) {
+        charts.trend = echarts.init(trendEl);
+        var hist = dashboardData.ivTrendHistory;
+        var dates = hist.map(function(d) { return d.d; });
+        // 默认显示最近3个月(~60个数据点)
+        var startPercent = Math.max(0, 100 - (60 / hist.length * 100));
+
+        charts.trend.setOption({
+          backgroundColor: 'transparent',
+          tooltip: { trigger: 'axis', formatter: function(params) {
+            var s = params[0].axisValue + '<br/>';
+            params.forEach(function(p) {
+              s += '<span style="color:' + p.color + '">●</span> ' + p.seriesName + ': <b>' + (p.value != null ? p.value.toFixed(2) + '%' : 'N/A') + '</b><br/>';
+            });
+            return s;
+          }},
+          legend: {
+            data: ['科创50IV', '沪深300IV', '50ETF IV', 'VIX', 'VXN', 'CN_VIX', 'SKEW', 'VVIX'],
+            top: 0, textStyle: { color: t.textSec, fontSize: 11 },
+            itemWidth: 14, itemHeight: 8, itemGap: 12
+          },
+          toolbox: {
+            right: 0, top: -4,
+            feature: {
+              dataZoom: { yAxisIndex: 'none', title: { zoom: '区域缩放', back: '还原' } },
+              restore: { title: '重置' }
+            },
+            iconStyle: { borderColor: t.textSec },
+            textStyle: { color: t.textSec, fontSize: 10 }
+          },
+          grid: { left: '5%', right: '3%', bottom: '16%', top: '12%', containLabel: true },
+          xAxis: {
+            type: 'category', data: dates,
+            axisLabel: { color: t.textSec, fontSize: 10, rotate: 0, interval: function(index) {
+              // 3年数据每12个标签显示一个(约每季度)
+              return index % 12 === 0 || index === hist.length - 1;
+            }},
+            axisLine: { lineStyle: { color: t.border } }
+          },
+          yAxis: [
+            {
+              type: 'value', name: 'IV (%)', position: 'left',
+              min: 0, max: 90,
+              nameTextStyle: { color: t.textSec, fontSize: 11 },
+              axisLabel: { color: t.textSec, formatter: '{value}%' },
+              splitLine: { lineStyle: { color: t.split } },
+              axisLine: { lineStyle: { color: t.border } }
+            },
+            {
+              type: 'value', name: 'SKEW', position: 'right',
+              min: 80, max: 200,
+              nameTextStyle: { color: t.textSec, fontSize: 11 },
+              axisLabel: { color: t.textSec },
+              splitLine: { show: false },
+              axisLine: { lineStyle: { color: t.border } }
+            }
+          ],
+          dataZoom: [
+            { type: 'inside', start: startPercent, end: 100 },
+            { type: 'slider', start: startPercent, end: 100, height: 18, bottom: 4,
+              textStyle: { color: t.textSec, fontSize: 10 },
+              labelFormatter: function(v) { var idx = Math.max(0, Math.min(hist.length - 1, Math.round(v / 100 * (hist.length - 1)))); return hist[idx].d; }
+            }
+          ],
+          series: [
+            { name: '科创50IV', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.kc; }), lineStyle: { color: '#ef4444', width: 1.8 }, itemStyle: { color: '#ef4444' } },
+            { name: '沪深300IV', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.hs; }), lineStyle: { color: '#2563eb', width: 1.8 }, itemStyle: { color: '#2563eb' } },
+            { name: '50ETF IV', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.etf; }), lineStyle: { color: '#06b6d4', width: 1.5 }, itemStyle: { color: '#06b6d4' } },
+            { name: 'VIX', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.vix; }), lineStyle: { color: '#22c55e', width: 1.5 }, itemStyle: { color: '#22c55e' } },
+            { name: 'VXN', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.vxn; }), lineStyle: { color: '#f59e0b', width: 1.5 }, itemStyle: { color: '#f59e0b' } },
+            { name: 'CN_VIX', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.cn_vix; }),
+              lineStyle: { color: '#a855f7', width: 2, type: 'solid' },
+              itemStyle: { color: '#a855f7' } },
+            { name: 'SKEW', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.skew; }),
+              lineStyle: { color: '#ec4899', width: 1.2, type: 'dashed' },
+              itemStyle: { color: '#ec4899' },
+              yAxisIndex: 1 },
+            { name: 'VVIX', type: 'line', smooth: false, symbol: 'none',
+              data: hist.map(function(d) { return d.vvix; }),
+              lineStyle: { color: '#14b8a6', width: 1.2, type: 'dashed' },
+              itemStyle: { color: '#14b8a6' } }
+          ]
+        });
+      }
+
+      // --- 中美联动相关性曲线 ---
+      var linkageEl = document.getElementById('chart-linkage');
+      if (linkageEl && dashboardData.linkageData && dashboardData.linkageData.length > 1) {
+        charts.linkage = echarts.init(linkageEl);
+        var ld = dashboardData.linkageData;
+        var lDates = ld.map(function(r) { return r.trade_date ? String(r.trade_date).substring(2,4)+'-'+String(r.trade_date).substring(4,6) : ''; });
+        charts.linkage.setOption({
+          backgroundColor: 'transparent',
+          tooltip: { trigger: 'axis' },
+          legend: {
+            data: ['60日相关性', '120日相关性'],
+            top: 0, textStyle: { color: t.textSec, fontSize: 10 },
+            itemWidth: 14, itemHeight: 8, itemGap: 8
+          },
+          grid: { left: '8%', right: '5%', bottom: '10%', top: '18%', containLabel: true },
+          xAxis: {
+            type: 'category', data: lDates,
+            axisLabel: { color: t.textSec, fontSize: 9, interval: Math.max(0, Math.floor(lDates.length / 6) - 1) },
+            axisLine: { lineStyle: { color: t.border } }
+          },
+          yAxis: {
+            type: 'value', name: '相关系数',
+            min: -0.5, max: 1.0,
+            nameTextStyle: { color: t.textSec, fontSize: 10 },
+            axisLabel: { color: t.textSec },
+            splitLine: { lineStyle: { color: t.split } },
+            axisLine: { lineStyle: { color: t.border } }
+          },
+          series: [
+            { name: '60日相关性', type: 'line', smooth: true, symbol: 'none',
+              data: ld.map(function(r) { return r.corr_60d != null ? parseFloat(r.corr_60d) : null; }),
+              lineStyle: { color: '#2563eb', width: 1.8 }, itemStyle: { color: '#2563eb' } },
+            { name: '120日相关性', type: 'line', smooth: true, symbol: 'none',
+              data: ld.map(function(r) { return r.corr_120d != null ? parseFloat(r.corr_120d) : null; }),
+              lineStyle: { color: '#f59e0b', width: 1.5, type: 'dashed' }, itemStyle: { color: '#f59e0b' } },
+          ]
+        });
+      }
+
+      // --- IV对比柱状图 ---
+      var compEl = document.getElementById('chart-iv-comp');
+      if (compEl) {
+        charts.ivcomp = echarts.init(compEl);
+        // 从 ivMatrix 中提取 ETF 数据，并加上 VIX/VXN
+        var etfNames = dashboardData.ivMatrix.map(function(r) { return r.etf; });
+        var etfIvs = dashboardData.ivMatrix.map(function(r) { return parseFloat(r.atm_put_iv); });
+        var allNames = etfNames.concat(['VIX', 'VXN']);
+        var allValues = etfIvs.concat([dashboardData.vix, dashboardData.vxn]);
+        // 颜色配置: ETF蓝色, VIX绿色, VXN黄色
+        var barColors = etfNames.map(function() {
+          return { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#60a5fa' }, { offset: 1, color: '#2563eb' }] };
+        });
+        barColors.push({ type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#4ade80' }, { offset: 1, color: '#22c55e' }] });
+        barColors.push({ type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: '#fbbf24' }, { offset: 1, color: '#f59e0b' }] });
+        var seriesData = allValues.map(function(v, i) { return { value: v, itemStyle: { color: barColors[i] } }; });
+
+        charts.ivcomp.setOption({
+          backgroundColor: 'transparent',
+          tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: '{b}: {c}%' },
+          grid: { left: '8%', right: '5%', bottom: '8%', top: '12%', containLabel: true },
+          xAxis: {
+            type: 'category',
+            data: allNames,
+            axisLabel: { color: t.textSec, fontSize: 11 },
+            axisLine: { lineStyle: { color: t.border } }
+          },
+          yAxis: {
+            type: 'value', name: 'IV (%)',
+            nameTextStyle: { color: t.textSec, fontSize: 11 },
+            axisLabel: { color: t.textSec, formatter: '{value}%' },
+            splitLine: { lineStyle: { color: t.split } },
+            axisLine: { lineStyle: { color: t.border } }
+          },
+          series: [{
+            type: 'bar',
+            data: seriesData,
+            label: { show: true, position: 'top', formatter: '{c}%', fontSize: 11, color: t.textPri },
+            barMaxWidth: 44,
+            itemStyle: { borderRadius: [4, 4, 0, 0] }
+          }]
+        });
+      }
+
+      // 响应式
+      window.addEventListener('resize', function() {
+        Object.values(charts).forEach(function(c) { if (c) c.resize(); });
+      });
+    }
+
+    window.addEventListener('load', function() {
+      if (typeof echarts !== 'undefined') {
+        initCharts();
+      } else {
+        setTimeout(initCharts, 300);
+      }
+    });
+  </script>
+</body>
+</html>

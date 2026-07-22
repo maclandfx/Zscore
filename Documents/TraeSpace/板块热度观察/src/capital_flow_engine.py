@@ -19,6 +19,75 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from eastmoney_api import fetch_eastmoney_sector_flow, fetch_sector_flow_for_display
 from utils import _get_last_trade_date, get_env_key
+import time as _time
+import json as _json
+from pathlib import Path as _Path
+
+# ============================================================
+# 数据源健康度探测缓存（跨进程持久化，避免重复探测不可用数据源）
+# ============================================================
+_SOURCE_HEALTH_FILE = _Path(r"c:\Users\Admin\stock_cache\data\cache\source_health.json")
+_source_health = {}  # 进程内存缓存
+_SOURCE_TTL = 3600  # 健康度缓存1小时（东财长期不可用不应频繁重试）
+
+def _load_source_health():
+    """从文件加载健康度缓存"""
+    global _source_health
+    try:
+        if _SOURCE_HEALTH_FILE.exists():
+            with open(_SOURCE_HEALTH_FILE, 'r', encoding='utf-8') as f:
+                _source_health = _json.load(f)
+    except Exception:
+        _source_health = {}
+
+def _save_source_health():
+    """持久化健康度缓存到文件"""
+    try:
+        _SOURCE_HEALTH_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_SOURCE_HEALTH_FILE, 'w', encoding='utf-8') as f:
+            _json.dump(_source_health, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+# 模块加载时读取
+_load_source_health()
+
+def _probe_source_health(source_key: str, probe_fn) -> dict:
+    """探测数据源健康度，结果缓存10分钟并持久化"""
+    now = _time.time()
+    cached = _source_health.get(source_key)
+    if cached and (now - cached.get('timestamp', 0)) < _SOURCE_TTL:
+        return cached
+    
+    result = {'ok': False, 'timestamp': now, 'latency_ms': 0, 'error': None}
+    t0 = _time.time()
+    try:
+        df = probe_fn()
+        elapsed = _time.time() - t0
+        result['ok'] = not df.empty
+        result['latency_ms'] = round(elapsed * 1000)
+    except Exception as e:
+        elapsed = _time.time() - t0
+        result['latency_ms'] = round(elapsed * 1000)
+        result['error'] = str(e)[:100]
+    
+    _source_health[source_key] = result
+    _save_source_health()
+    if result['ok']:
+        logger.info(f"数据源探测 {source_key}: OK ({result['latency_ms']}ms)")
+    else:
+        logger.warning(f"数据源探测 {source_key}: FAIL ({result['latency_ms']}ms) {result['error']}")
+    return result
+
+def is_source_healthy(source_key: str) -> bool:
+    """快速检查数据源是否健康（不发起探测）"""
+    cached = _source_health.get(source_key)
+    if cached is None:
+        return True  # 未知状态，假设健康
+    now = _time.time()
+    if (now - cached.get('timestamp', 0)) > _SOURCE_TTL:
+        return True  # 缓存过期，重新尝试
+    return cached.get('ok', True)
 
 # 必盈数据授权码（优先从环境变量 BIYING_LICENCE 读取）
 BIYING_LICENCE = get_env_key('BIYING_LICENCE', 'B2723901-A91B-4041-A1FE-38F9D579AC2C')
@@ -144,6 +213,10 @@ def get_biying_sector_stocks(sector_code: str) -> List[str]:
 
 def get_biying_stock_flow_single(stock_code: str) -> Dict:
     """获取单只个股的最新资金流向"""
+    # 跳过北交所920xxx代码（必盈API返回404，浪费时间）
+    if stock_code.startswith('920'):
+        return {}
+    
     url = f'https://api.biyingapi.com/hsstock/history/transaction/{stock_code}/{BIYING_LICENCE}'
     
     try:
@@ -254,12 +327,19 @@ def fetch_akshare_sector_flow(sector_type: str = 'industry') -> pd.DataFrame:
              medium_net, small_net, stock_count
     """
     # 先尝试东财 push2 直接API（更快更稳定）
+    # 注意：东财push2需要绕过系统代理直连，否则ProxyError
+    import os as _os
+    _orig_no_proxy = _os.environ.get('NO_PROXY', '')
+    _os.environ['NO_PROXY'] = '*'
+    _os.environ['no_proxy'] = '*'
     try:
         em_df = fetch_eastmoney_sector_flow(sector_type, top_n=200)
         if not em_df.empty:
             if 'sector_code' in em_df.columns and 'ts_code' not in em_df.columns:
                 em_df['ts_code'] = em_df['sector_code']
             logger.info(f"fetch_akshare_sector_flow: 使用东财push2替代，共{len(em_df)}条")
+            _os.environ['NO_PROXY'] = _orig_no_proxy
+            _os.environ['no_proxy'] = _orig_no_proxy
             return em_df
     except Exception:
         pass
@@ -268,15 +348,23 @@ def fetch_akshare_sector_flow(sector_type: str = 'industry') -> pd.DataFrame:
         import akshare as ak
     except ImportError:
         logger.warning("AKShare 未安装，跳过")
+        _os.environ['NO_PROXY'] = _orig_no_proxy
+        _os.environ['no_proxy'] = _orig_no_proxy
         return pd.DataFrame()
 
     akshare_type = '行业资金流' if sector_type == 'industry' else '概念资金流'
 
     try:
+        # NO_PROXY=* 已在上方设置，AKShare内部requests.get会绕过代理直连东财
         raw = ak.stock_sector_fund_flow_rank(indicator="今日", sector_type=akshare_type)
     except Exception as e:
         logger.warning(f"AKShare获取{sector_type}板块资金流向失败: {e}")
+        _os.environ['NO_PROXY'] = _orig_no_proxy
+        _os.environ['no_proxy'] = _orig_no_proxy
         return pd.DataFrame()
+    finally:
+        _os.environ['NO_PROXY'] = _orig_no_proxy
+        _os.environ['no_proxy'] = _orig_no_proxy
 
     if raw is None or raw.empty:
         return pd.DataFrame()
@@ -336,21 +424,28 @@ def get_sector_flow_aggregated(sector_type: str = 'industry', top_n: int = 20,
     source = 'biying'  # 默认
     df = pd.DataFrame()
 
+    # 数据源健康度检查：跳过已知不可用的数据源，避免浪费时间
+    em_healthy = is_source_healthy(f'eastmoney_{sector_type}')
+
     # 优先: 东财 push2（零鉴权、秒级返回全量板块数据）
-    try:
-        em_df = fetch_eastmoney_sector_flow(sector_type, top_n=top_n)
-        if not em_df.empty:
-            # 确保列名兼容
-            if 'sector_code' in em_df.columns and 'ts_code' not in em_df.columns:
-                em_df['ts_code'] = em_df['sector_code']
-            df = em_df
-            source = 'eastmoney'
-            logger.info(f"东财 push2 获取{sector_type}板块资金流向成功，共{len(df)}条")
-    except Exception as e:
-        logger.warning(f"东财 push2 获取失败，fallback到AKShare: {e}")
+    if em_healthy:
+        try:
+            em_df = fetch_eastmoney_sector_flow(sector_type, top_n=top_n)
+            if not em_df.empty:
+                _probe_source_health(f'eastmoney_{sector_type}', lambda: em_df)  # 更新健康度
+                # 确保列名兼容
+                if 'sector_code' in em_df.columns and 'ts_code' not in em_df.columns:
+                    em_df['ts_code'] = em_df['sector_code']
+                df = em_df
+                source = 'eastmoney'
+                logger.info(f"东财 push2 获取{sector_type}板块资金流向成功，共{len(df)}条")
+        except Exception as e:
+            logger.warning(f"东财 push2 获取失败，fallback到AKShare: {e}")
+    else:
+        logger.info(f"东财 push2 已知不可用({sector_type})，跳过")
 
     # 备用: AKShare（东方财富官方数据）
-    if df.empty:
+    if df.empty and is_source_healthy(f'akshare_{sector_type}'):
         try:
             ak_df = fetch_akshare_sector_flow(sector_type)
             if not ak_df.empty:

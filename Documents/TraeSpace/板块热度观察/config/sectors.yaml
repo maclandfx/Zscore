@@ -1,0 +1,326 @@
+# 板块配置文件
+
+# 申万一级行业分类（31个行业）
+sw_industry_level1:
+  - code: "801010"
+    name: "农林牧渔"
+  - code: "801020"
+    name: "煤炭"
+  - code: "801030"
+    name: "基础化工"
+  - code: "801040"
+    name: "钢铁"
+  - code: "801050"
+    name: "有色金属"
+  - code: "801080"
+    name: "电子"
+  - code: "801110"
+    name: "家用电器"
+  - code: "801120"
+    name: "食品饮料"
+  - code: "801130"
+    name: "纺织服饰"
+  - code: "801140"
+    name: "轻工制造"
+  - code: "801150"
+    name: "医药生物"
+  - code: "801160"
+    name: "公用事业"
+  - code: "801170"
+    name: "交通运输"
+  - code: "801180"
+    name: "房地产"
+  - code: "801200"
+    name: "商贸零售"
+  - code: "801210"
+    name: "社会服务"
+  - code: "801230"
+    name: "综合"
+  - code: "801710"
+    name: "建筑材料"
+  - code: "801720"
+    name: "建筑装饰"
+  - code: "801730"
+    name: "电力设备"
+  - code: "801740"
+    name: "机械设备"
+  - code: "801750"
+    name: "国防军工"
+  - code: "801760"
+    name: "计算机"
+  - code: "801770"
+    name: "传媒"
+  - code: "801780"
+    name: "通信"
+  - code: "801790"
+    name: "银行"
+  - code: "801880"
+    name: "非银金融"
+  - code: "801890"
+    name: "汽车"
+  - code: "801950"
+    name: "煤炭"
+  - code: "801960"
+    name: "石油石化"
+  - code: "801970"
+    name: "环保"
+  - code: "801980"
+    name: "美容护理"
+
+# 热门概念板块（同花顺指数代码）
+hot_concept_sectors:
+  - name: "人工智能"
+    ths_code: "885728.TI"
+    keywords: ["AI", "人工智能", "大模型"]
+  - name: "芯片"
+    ths_code: "885913.TI"
+    keywords: ["芯片", "半导体", "集成电路"]
+  - name: "新能源"
+    ths_code: "885431.TI"
+    keywords: ["新能源", "光伏", "风电"]
+  - name: "储能"
+    ths_code: "885922.TI"
+    keywords: ["储能", "电池", "锂电池"]
+  - name: "机器人"
+    ths_code: "885946.TI"
+    keywords: ["机器人", "人形机器人", "工业机器人"]
+  - name: "ChatGPT"
+    ths_code: "885788.TI"
+    keywords: ["ChatGPT", "AIGC", "生成式AI"]
+  - name: "算力"
+    ths_code: "885965.TI"
+    keywords: ["算力", "数据中心", "服务器"]
+  - name: "CPO"
+    ths_code: "885963.TI"
+    keywords: ["CPO", "光模块", "光通信"]
+  - name: "华为汽车"
+    ths_code: "885977.TI"
+    keywords: ["华为汽车", "问界", "智界"]
+  - name: "减肥药"
+    ths_code: "885937.TI"
+    keywords: ["减肥药", "GLP-1", "司美格鲁肽"]
+  - name: "固态电池"
+    ths_code: "885991.TI"
+    keywords: ["固态电池", "半固态电池"]
+  - name: "低空经济"
+    ths_code: "885985.TI"
+    keywords: ["低空经济", "eVTOL", "飞行汽车"]
+  - name: "Sora概念"
+    ths_code: "885989.TI"
+    keywords: ["Sora", "文生视频", "视频生成"]
+  - name: "脑机接口"
+    ths_code: "885959.TI"
+    keywords: ["脑机接口", "脑科学", "神经接口"]
+  - name: "商业航天"
+    ths_code: "885983.TI"
+    keywords: ["商业航天", "卫星互联网", "星链"]
+  - name: "可控核聚变"
+    ths_code: "886065.TI"
+    keywords: ["核聚变", "可控核聚变", "聚变能源"]
+  - name: "量子科技"
+    ths_code: "885730.TI"
+    keywords: ["量子", "量子通信", "量子计算"]
+  - name: "创新药"
+    ths_code: "886015.TI"
+    keywords: ["创新药", "CXO", "生物制药"]
+  - name: "合成生物"
+    ths_code: "886077.TI"
+    keywords: ["合成生物", "生物制造", "基因工程"]
+  - name: "超导概念"
+    ths_code: "886038.TI"
+    keywords: ["超导", "高温超导", "室温超导"]
+  - name: "华为概念"
+    ths_code: "885806.TI"
+    keywords: ["华为", "华为产业链", "鸿蒙"]
+  - name: "军工电子"
+    ths_code: "881276.TI"
+    keywords: ["军工电子", "国防信息化", "军工"]
+  - name: "卫星导航"
+    ths_code: "885574.TI"
+    keywords: ["卫星导航", "北斗", "GPS"]
+  - name: "光刻机"
+    ths_code: "886054.TI"
+    keywords: ["光刻机", "光刻", "半导体设备"]
+  - name: "太赫兹"
+    ths_code: "886043.TI"
+    keywords: ["太赫兹", "THz", "毫米波"]
+  - name: "PET铜箔"
+    ths_code: "886020.TI"
+    keywords: ["PET铜箔", "复合铜箔", "铜箔"]
+  - name: "光纤概念"
+    ths_code: "886084.TI"
+    keywords: ["光纤", "光通信", "光缆"]
+  - name: "人形机器人"
+    ths_code: "886069.TI"
+    keywords: ["人形机器人", "仿生机器人", "机器人"]
+  - name: "富士康概念"
+    ths_code: "885786.TI"
+    keywords: ["富士康", "鸿海", "代工"]
+  - name: "航空发动机"
+    ths_code: "885884.TI"
+    keywords: ["航空发动机", "航发", "发动机"]
+  - name: "DeepSeek概念"
+    ths_code: "886100.TI"
+    keywords: ["DeepSeek", "深度求索", "AI大模型"]
+  - name: "黄金概念"
+    ths_code: "885530.TI"
+    keywords: ["黄金", "贵金属", "金矿"]
+  - name: "F5G概念"
+    ths_code: "885998.TI"
+    keywords: ["F5G", "固定网络", "光网络"]
+  - name: "存储芯片"
+    ths_code: "886042.TI"
+    keywords: ["存储芯片", "存储器", "DRAM"]
+  - name: "无人驾驶"
+    ths_code: "885736.TI"
+    keywords: ["无人驾驶", "自动驾驶", "智能驾驶"]
+  - name: "光学光电子"
+    ths_code: "881122.TI"
+    keywords: ["光学光电子", "光学", "光电子"]
+  - name: "半导体"
+    ths_code: "877042.TI"
+    keywords: ["半导体", "芯片", "集成电路"]
+  - name: "证券"
+    ths_code: "881157.TI"
+    keywords: ["证券", "券商", "投行"]
+  - name: "油气开采"
+    ths_code: "884016.TI"
+    keywords: ["油气开采", "石油", "天然气"]
+  - name: "AI眼镜"
+    ths_code: "886085.TI"
+    keywords: ["AI眼镜", "智能眼镜", "AR眼镜"]
+  - name: "数据要素"
+    ths_code: "886041.TI"
+    keywords: ["数据要素", "数据资产", "大数据"]
+  - name: "信创"
+    ths_code: "886013.TI"
+    keywords: ["信创", "信息技术应用创新", "国产替代"]
+  - name: "工业母机"
+    ths_code: "885930.TI"
+    keywords: ["工业母机", "机床", "数控机床"]
+  - name: "稀土永磁"
+    ths_code: "885343.TI"
+    keywords: ["稀土永磁", "稀土", "永磁材料"]
+  - name: "碳纤维"
+    ths_code: "885650.TI"
+    keywords: ["碳纤维", "复合材料", "新材料"]
+  - name: "氢能源"
+    ths_code: "885823.TI"
+    keywords: ["氢能源", "氢燃料电池", "氢能"]
+  - name: "充电桩"
+    ths_code: "885461.TI"
+    keywords: ["充电桩", "充电设施", "新能源充电"]
+  - name: "跨境电商"
+    ths_code: "885642.TI"
+    keywords: ["跨境电商", "出口电商", "海外电商"]
+  - name: "预制菜"
+    ths_code: "885951.TI"
+    keywords: ["预制菜", "方便食品", "速冻食品"]
+  - name: "宠物经济"
+    ths_code: "886012.TI"
+    keywords: ["宠物经济", "宠物", "宠物食品"]
+  - name: "元宇宙"
+    ths_code: "885934.TI"
+    keywords: ["元宇宙", "虚拟现实", "VR"]
+  - name: "Web3.0"
+    ths_code: "886017.TI"
+    keywords: ["Web3.0", "区块链", "去中心化"]
+  - name: "数字货币"
+    ths_code: "885866.TI"
+    keywords: ["数字货币", "数字人民币", "央行数字货币"]
+  - name: "数字孪生"
+    ths_code: "885820.TI"
+    keywords: ["数字孪生", "数字映射", "虚拟仿真"]
+
+# 旧概念板块配置（兼容）
+concept_sectors:
+  - name: "人工智能"
+    keywords: ["AI", "人工智能", "大模型"]
+  - name: "新能源"
+    keywords: ["新能源", "光伏", "风电", "储能"]
+  - name: "半导体"
+    keywords: ["半导体", "芯片", "集成电路"]
+  - name: "数字经济"
+    keywords: ["数字经济", "大数据", "云计算"]
+  - name: "机器人"
+    keywords: ["机器人", "工业机器人", "服务机器人"]
+  - name: "元宇宙"
+    keywords: ["元宇宙", "VR", "AR"]
+  - name: "碳中和"
+    keywords: ["碳中和", "环保", "绿色"]
+  - name: "医美"
+    keywords: ["医美", "美容", "化妆品"]
+  - name: "预制菜"
+    keywords: ["预制菜", "食品加工"]
+  - name: "跨境电商"
+    keywords: ["跨境电商", "外贸"]
+
+# ETF映射表（行业ETF）
+etf_mapping:
+  # 科技类
+  "半导体": 
+    code: "512480"
+    name: "半导体ETF"
+  "计算机":
+    code: "512720"
+    name: "计算机ETF"
+  "电子":
+    code: "512760"
+    name: "电子ETF"
+  "通信":
+    code: "515880"
+    name: "通信ETF"
+  "传媒":
+    code: "512980"
+    name: "传媒ETF"
+  
+  # 金融类
+  "银行":
+    code: "512800"
+    name: "银行ETF"
+  "非银金融":
+    code: "512070"
+    name: "非银ETF"
+  
+  # 消费类
+  "食品饮料":
+    code: "512170"
+    name: "食品饮料ETF"
+  "医药生物":
+    code: "512010"
+    name: "医药ETF"
+  "家用电器":
+    code: "159996"
+    name: "家电ETF"
+  
+  # 周期类
+  "有色金属":
+    code: "512400"
+    name: "有色金属ETF"
+  "化工":
+    code: "159870"
+    name: "化工ETF"
+  "煤炭":
+    code: "515220"
+    name: "煤炭ETF"
+  
+  # 新能源类
+  "电气设备":
+    code: "516160"
+    name: "新能源ETF"
+  "光伏":
+    code: "515790"
+    name: "光伏ETF"
+  
+  # 军工类
+  "国防军工":
+    code: "512660"
+    name: "军工ETF"
+  
+  # 基础设施类
+  "建筑材料":
+    code: "159744"
+    name: "建材ETF"
+  "房地产":
+    code: "512200"
+    name: "房地产ETF"

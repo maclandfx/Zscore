@@ -84,6 +84,13 @@ def bs_price(S, K, r, q, T, sigma, option_type='put'):
     float
         期权理论价格; T<=0 时返回内在价值
     """
+    # S<=0 或 K<=0: 无法计算对数, 返回内在价值
+    if S <= 0 or K <= 0:
+        if option_type == 'call':
+            return max(S - K, 0.0) if S > 0 else 0.0
+        else:
+            return max(K - S, 0.0) if K > 0 else 0.0
+
     # T<=0: 到期, 返回内在价值
     if T <= 0:
         if option_type == 'call':
@@ -121,7 +128,7 @@ def bs_vega(S, K, r, q, T, sigma):
     float
         Vega值; T<=0 时返回 0.0
     """
-    if T <= 0:
+    if S <= 0 or K <= 0 or T <= 0:
         return 0.0
 
     sqrt_T = math.sqrt(T)
@@ -224,6 +231,14 @@ def solve_iv(option_price, S, K, r, q, T, option_type='put',
     tuple(float, bool)
         (iv, converged)
     """
+    # option_price无效: 无法反推IV
+    if option_price is None or option_price <= 0:
+        return (0.0, False)
+
+    # S或K无效: 无法计算
+    if S <= 0 or K <= 0:
+        return (0.0, False)
+
     # T极小: 内在价值无法反推IV, 直接返回
     if T <= 0.003:
         return (0.0, False)
@@ -294,6 +309,10 @@ def check_put_call_parity(C, P, K, S, r, q, T):
     float
         偏差百分比 (始终非负)
     """
+    # S<=0: 无法计算偏差百分比, 返回无穷大表示极端偏离
+    if S <= 0:
+        return float('inf')
+
     theoretical = S * math.exp(-q * T) - K * math.exp(-r * T)
     actual = C - P
     return abs(actual - theoretical) / S * 100.0

@@ -418,6 +418,133 @@ def _run_step3_6(target_date: str, cache_dict: dict) -> bool:
     return True  # 换手率失败不阻塞后续步骤
 
 
+def step3_7_update_margin(target_date: str) -> bool:
+    """步骤3.7: 更新板块级融资融券数据 → margin_daily 表（Tushare margin_detail 聚合）"""
+    import tushare as ts
+    import pandas as pd
+    import time as _time
+    from cache_manager import DataCacheManager
+
+    logger.info("[3.7/8] 更新板块级融资融券数据 (Tushare)...")
+    try:
+        cache = DataCacheManager(project_root=str(PROJECT_ROOT))
+        pro = ts.pro_api(TUSHARE_TOKEN)
+        cached_latest = cache.get_latest_date('margin_daily')
+
+        # 确定需要拉取的日期范围
+        if cached_latest:
+            fetch_start = (pd.Timestamp(cached_latest) + pd.Timedelta(days=1)).strftime('%Y%m%d')
+        else:
+            # 首次运行，回填60日历史
+            fetch_start = (pd.Timestamp(target_date) - pd.Timedelta(days=90)).strftime('%Y%m%d')
+            logger.info(f"  margin_daily 为空，回填历史数据从 {fetch_start} 开始")
+
+        if fetch_start > target_date:
+            logger.info(f"  两融数据已是最新 (缓存至 {cached_latest})，跳过")
+            return True
+
+        # 读取申万行业成分股映射（仅881前缀，sector_stocks是静态表无trade_date列，用直接SQL）
+        try:
+            import sqlite3
+            _db_path = r'c:\Users\Admin\stock_cache\data\cache\sector_cache.db'
+            # 优先使用cache_manager的路径发现
+            try:
+                from cache_manager import DataCacheManager as _DCM3
+                _db_path = str(DataCacheManager(project_root=str(PROJECT_ROOT)).db_path)
+            except Exception:
+                pass
+            conn = sqlite3.connect(_db_path, timeout=30.0)
+            ss_df = pd.read_sql_query(
+                "SELECT sector_code, sector_name, ts_code, stock_name FROM sector_stocks WHERE sector_code LIKE '881%'",
+                conn
+            )
+            conn.close()
+        except Exception as e:
+            logger.warning(f"  读取sector_stocks失败: {e}")
+            ss_df = pd.DataFrame()
+
+
+        if ss_df.empty:
+            logger.warning("  sector_stocks 无申万行业(881)数据，跳过两融更新")
+            return True
+
+        # 构建成分股代码集合（去重）
+        stock_set = set(ss_df['ts_code'].astype(str).unique())
+        # 构建个股→板块映射
+        stock_to_sector = dict(zip(ss_df['ts_code'].astype(str), ss_df['sector_code']))
+        stock_to_name = dict(zip(ss_df['ts_code'].astype(str), ss_df['sector_name']))
+        # 构建板块代码→名称映射
+        sector_name_map = dict(zip(ss_df['sector_code'], ss_df['sector_name']))
+
+        logger.info(f"  成分股映射: {len(stock_set)} 只股票, {ss_df['sector_code'].nunique()} 个板块")
+
+        # 按日拉取两融明细并聚合
+        all_sector_daily = []
+        current = pd.Timestamp(fetch_start)
+        end = pd.Timestamp(target_date)
+        day_count = 0
+
+        while current <= end:
+            date_str = current.strftime('%Y%m%d')
+            # 跳过周末
+            if current.weekday() >= 5:
+                current += pd.Timedelta(days=1)
+                continue
+
+            try:
+                df = pro.margin_detail(trade_date=date_str)
+                if df is not None and len(df) > 0:
+                    # 只保留成分股中的标的
+                    df = df[df['ts_code'].isin(stock_set)].copy()
+
+                    if len(df) > 0:
+                        # 映射到板块
+                        df['sector_code'] = df['ts_code'].map(stock_to_sector)
+                        df['sector_name'] = df['ts_code'].map(stock_to_name)
+                        df = df.dropna(subset=['sector_code'])
+
+                        if len(df) > 0:
+                            # 按板块聚合
+                            agg = df.groupby('sector_code').agg(
+                                rzye=('rzye', 'sum'),
+                                rzmre=('rzmre', 'sum'),
+                                rzche=('rzche', 'sum'),
+                                rqye=('rqye', 'sum'),
+                                stock_count=('ts_code', 'count'),
+                                sector_name=('sector_name', 'first'),
+                            ).reset_index()
+                            agg['trade_date'] = date_str
+                            agg['rzjme'] = agg['rzmre'] - agg['rzche']
+                            agg = agg.rename(columns={'sector_code': 'ts_code'})
+                            all_sector_daily.append(agg)
+                            day_count += 1
+
+                _time.sleep(0.2)  # Tushare 限流
+
+            except Exception as e:
+                logger.warning(f"    {date_str} 两融数据获取失败: {e}")
+
+            current += pd.Timedelta(days=1)
+
+        if all_sector_daily:
+            new_df = pd.concat(all_sector_daily, ignore_index=True)
+            # 选择需要写入的列
+            write_cols = ['ts_code', 'sector_name', 'trade_date',
+                          'rzye', 'rzmre', 'rzche', 'rzjme', 'rqye', 'stock_count']
+            new_df = new_df[[c for c in write_cols if c in new_df.columns]]
+            n = cache.write_data('margin_daily', new_df)
+            logger.info(f"  ✓ margin_daily 写入 {n} 条 ({day_count} 个交易日, "
+                        f"{fetch_start}~{target_date})")
+        else:
+            logger.warning(f"  无新两融数据可写入")
+
+        return True
+
+    except Exception as e:
+        logger.error(f"  ✗ 两融数据更新失败: {e}")
+        return True  # 不阻塞后续步骤
+
+
 def step4_update_sector_flow(target_date: str) -> bool:
     """步骤4: 更新板块资金流向 → sector_flow_daily 表（AKShare优先）"""
     logger.info("[4/5] 更新板块资金流向 (AKShare→必盈fallback)...")
@@ -557,24 +684,37 @@ def step7_volatility_update(target_date: str) -> bool:
     import pandas as pd
     logger.info("[7/8] 波动率雷达更新...")
     try:
-        from src.volatility_radar.data_fetcher import (
+        from volatility_radar.data_fetcher import (
             fetch_opt_basic_raw, fetch_opt_daily_raw, fetch_shibor_raw,
             fetch_etf_daily_raw, get_risk_free_rate, filter_contracts,
             join_basic_daily, select_atm_option, TARGET_ETF,
             fetch_vix_with_fallback, fetch_vix_yfinance, fetch_vix_akshare,
         )
-        from src.volatility_radar.vola_engine import solve_iv, compute_iv_ratio
-        from src.volatility_radar.market_insight import grade_signal
-        from src.volatility_radar.radar_report import generate_signal_lights, generate_report
+        from volatility_radar.vola_engine import solve_iv, compute_iv_ratio
+        from volatility_radar.market_insight import grade_signal
+        from volatility_radar.radar_report import generate_signal_lights, generate_report
 
         # 1. 获取数据
         logger.info("  获取期权合约和行情数据...")
-        basic_df = fetch_opt_basic_raw(exchange='SSE')
-        daily_df = fetch_opt_daily_raw(target_date, exchange='SSE')
+        try:
+            basic_df = fetch_opt_basic_raw(exchange='SSE')
+        except Exception as e:
+            logger.warning(f"  获取opt_basic失败: {e}")
+            basic_df = pd.DataFrame()
+
+        try:
+            daily_df = fetch_opt_daily_raw(target_date, exchange='SSE')
+        except Exception as e:
+            logger.warning(f"  获取opt_daily失败: {e}")
+            daily_df = pd.DataFrame()
 
         # Shibor: 取最近7天
         shibor_start = (pd.Timestamp(target_date) - pd.Timedelta(days=7)).strftime('%Y%m%d')
-        shibor_df = fetch_shibor_raw(shibor_start, target_date)
+        try:
+            shibor_df = fetch_shibor_raw(shibor_start, target_date)
+        except Exception as e:
+            logger.warning(f"  获取Shibor失败: {e}")
+            shibor_df = pd.DataFrame()
 
         if basic_df.empty or daily_df.empty:
             logger.warning("  期权数据为空，跳过波动率雷达")
@@ -591,9 +731,12 @@ def step7_volatility_update(target_date: str) -> bool:
         # 3. 获取ETF现货价格
         spots = {}
         for opt_code, info in TARGET_ETF.items():
-            etf_df = fetch_etf_daily_raw(info['ts_code'], target_date)
-            if not etf_df.empty:
-                spots[opt_code] = float(etf_df['close'].iloc[0])
+            try:
+                etf_df = fetch_etf_daily_raw(info['ts_code'], target_date)
+                if not etf_df.empty:
+                    spots[opt_code] = float(etf_df['close'].iloc[0])
+            except Exception as e:
+                logger.warning(f"  {info['name']}现货获取失败: {e}")
 
         # 4. 获取VIX/VXN
         vix_result = fetch_vix_with_fallback(
@@ -658,10 +801,11 @@ def step7_volatility_update(target_date: str) -> bool:
         ratio_result = compute_iv_ratio(iv_dict, '588000', '510300')
 
         # 7. 信号分级
-        iv_ratio_val = ratio_result['ratio'] or 1.0
+        iv_ratio_val = ratio_result['ratio'] if ratio_result['ratio'] is not None else 1.0
         signal_level = grade_signal('iv_ratio', iv_ratio_val)
 
-        vxn_vix_ratio = vxn_val / vix_val if vix_val > 0 else 0.0
+        import math
+        vxn_vix_ratio = vxn_val / vix_val if (vix_val > 0 and vxn_val > 0) else float('nan')
 
         # 8. 报告生成
         signal_data = {
@@ -709,11 +853,246 @@ def step7_volatility_update(target_date: str) -> bool:
 
         logger.info(f"  ✓ 波动率雷达报告已保存: {report_path}")
         logger.info(f"    IV_Ratio={iv_ratio_val:.2f} ({signal_level}), VIX={vix_val:.1f}, VXN={vxn_val:.1f}")
+
+        # 10. 写入缓存（安全隔离，不修改现有 write_data）
+        try:
+            from volatility_radar.vol_cache import (
+                init_vol_tables, write_opt_basic, write_opt_daily,
+                write_shibor, write_vix_daily, write_iv_ratio_history,
+                write_signal_history,
+                write_cn_vix_daily, write_cn_vix_composite,
+                write_linkage_daily,
+            )
+            from cache_manager import DataCacheManager
+            cache_mgr = DataCacheManager(project_root=str(PROJECT_ROOT))
+
+            with cache_mgr._get_connection() as conn:
+                init_vol_tables(conn)
+
+                # 写入期权基础数据（过滤后的）
+                if not filtered.empty:
+                    write_opt_basic(conn, filtered[['ts_code', 'opt_code', 'exercise_price', 'call_put', 'maturity_date', 'opt_multiplier']])
+
+                # 写入期权日线（合并后的）
+                if not merged.empty:
+                    write_opt_daily(conn, merged[['ts_code', 'trade_date', 'close', 'vol', 'oi', 'amount']])
+
+                # 写入Shibor
+                if not shibor_df.empty:
+                    write_shibor(conn, shibor_df)
+
+                # 写入VIX (宽格式转长格式)
+                if vix_result['data'] is not None and not vix_result['data'].empty:
+                    vix_wide = vix_result['data'].copy()
+                    vix_rows = []
+                    for col in ['VIX', 'VXN']:
+                        if col in vix_wide.columns:
+                            vix_rows.append({
+                                'trade_date': target_date,
+                                'symbol': col,
+                                'value': float(vix_wide[col].iloc[0])
+                            })
+                    if vix_rows:
+                        write_vix_daily(conn, pd.DataFrame(vix_rows))
+
+                # 写入IV比值历史
+                if iv_dict:
+                    iv_hist_df = pd.DataFrame([{
+                        'trade_date': target_date,
+                        'iv_kechuang': iv_dict.get('588000'),
+                        'iv_hs300': iv_dict.get('510300'),
+                        'iv_50etf': iv_dict.get('510050'),
+                        'iv_ratio': iv_ratio_val,
+                    }])
+                    write_iv_ratio_history(conn, iv_hist_df)
+
+                # 写入信号历史
+                signal_hist_df = pd.DataFrame([{
+                    'trade_date': target_date,
+                    'signal_type': 'iv_ratio',
+                    'signal_level': signal_level,
+                    'value': iv_ratio_val,
+                    'etf_code': '588000.SH',
+                }])
+                write_signal_history(conn, signal_hist_df)
+
+                # === CN_VIX计算 ===
+                try:
+                    from volatility_radar.calc_cn_vix import compute_etf_vix, compute_composite_vix
+                    cn_vix_rows = []
+                    for opt_code, info in TARGET_ETF.items():
+                        spot = spots.get(opt_code)
+                        if spot is None:
+                            continue
+                        try:
+                            result = compute_etf_vix(
+                                conn=conn, etf_code=opt_code,
+                                ts_code=info['ts_code'],
+                                trade_date=target_date,
+                                spot_price=spot,
+                                risk_free_rate=r,
+                                dividend_yield=info['dividend_yield'],
+                            )
+                            if result:
+                                cn_vix_rows.append(result)
+                        except Exception as e:
+                            logger.warning(f"  {info['name']} CN_VIX计算失败: {e}")
+
+                    if cn_vix_rows:
+                        write_cn_vix_daily(conn, pd.DataFrame(cn_vix_rows))
+                        comp = compute_composite_vix(conn, target_date)
+                        if comp:
+                            write_cn_vix_composite(conn, pd.DataFrame([comp]))
+                            logger.info(f"  ✓ CN_VIX综合值: {comp['cn_vix']:.1f}%")
+                except Exception as e:
+                    logger.warning(f"  CN_VIX计算异常: {e}")
+                    comp = None
+
+                # === VVIX/SKEW写入缓存 ===
+                try:
+                    from volatility_radar.data_fetcher import fetch_vvix_cboe, fetch_skew_cboe
+                    vvix_df = fetch_vvix_cboe(days=5)
+                    if not vvix_df.empty:
+                        write_vix_daily(conn, vvix_df)
+                    skew_df = fetch_skew_cboe(days=5)
+                    if not skew_df.empty:
+                        write_vix_daily(conn, skew_df)
+                except Exception as e:
+                    logger.warning(f"  VVIX/SKEW采集异常: {e}")
+
+                # === 中美联动计算 ===
+                try:
+                    from volatility_radar.cn_us_linkage import compute_linkage
+                    linkage = compute_linkage(conn, target_date)
+                    if linkage:
+                        write_linkage_daily(conn, pd.DataFrame([linkage]))
+                        logger.info(f"  ✓ 联动: {linkage['divergence_type']} | corr60={linkage.get('corr_60d')}")
+                except Exception as e:
+                    logger.warning(f"  联动计算失败: {e}")
+                    linkage = None
+
+                # === 决策信号映射 ===
+                try:
+                    from volatility_radar.signal_mapper import map_signal
+                    cn_vix_val = comp['cn_vix'] if comp else None
+                    div_type = linkage['divergence_type'] if linkage else 'neutral'
+                    vix_chg = linkage['cn_vix_weekly_chg'] if linkage else 0.0
+                    if cn_vix_val:
+                        signal = map_signal(cn_vix_val, div_type, vix_chg)
+                        signal_hist_df2 = pd.DataFrame([{
+                            'trade_date': target_date,
+                            'signal_type': 'decision',
+                            'signal_level': signal.signal_name,
+                            'value': sum(signal.position_range) / 2,
+                            'etf_code': 'COMPOSITE',
+                        }])
+                        write_signal_history(conn, signal_hist_df2)
+                        logger.info(f"  ✓ 决策信号: {signal.signal_name} ({signal.position_range[0]}-{signal.position_range[1]}%)")
+                except Exception as e:
+                    logger.warning(f"  决策信号计算失败: {e}")
+
+            logger.info("  ✓ 波动率数据已写入缓存")
+
+            # 11. 生成HTML可视化报告（从缓存读取真实数据）
+            try:
+                from volatility_radar.html_generator import generate_html_report
+                html_output = os.path.join(str(PROJECT_ROOT), 'dashboard', 'sector_heatmap_report.html')
+                with cache_mgr._get_connection(readonly=True) as vol_conn_for_html:
+                    html_path = generate_html_report(vol_conn_for_html, html_output)
+                    logger.info(f"  ✓ HTML报告已生成: {html_path}")
+            except Exception as html_err:
+                logger.warning(f"  ⚠ HTML报告生成失败（不影响Markdown报告）: {html_err}")
+
+        except Exception as cache_err:
+            logger.warning(f"  ⚠ 缓存写入失败（不影响报告）: {cache_err}")
+
         return True
 
     except Exception as e:
         logger.error(f"  ✗ 波动率雷达更新失败: {e}", exc_info=True)
         return False
+
+
+def validate_write_result(table: str, expected: int, actual: int,
+                          tolerance: float = 0.05) -> bool:
+    """校验写入数据完整性：对比预期行数与实际写入行数
+
+    Args:
+        table: 表名（用于日志）
+        expected: API返回的DataFrame行数（预期写入行数）
+        actual: write_data返回的实际写入行数
+        tolerance: 允许的差异比例（默认5%）
+
+    Returns:
+        True: 通过校验（完全一致或在容差范围内）
+        False: 校验失败（数据可能丢失或重复写入）
+    """
+    if actual is None:
+        actual = 0
+    if expected == 0 and actual == 0:
+        return True
+    if expected == actual:
+        return True
+
+    diff = abs(expected - actual)
+    if expected > 0:
+        diff_rate = diff / expected
+        if diff_rate <= tolerance:
+            logger.warning(
+                f"  ⚠ {table} 写入行数校验: 预期{expected}条, 实际{actual}条, "
+                f"差异{diff_rate*100:.1f}%（在{tolerance*100:.0f}%容差内）"
+            )
+            return True
+        else:
+            logger.error(
+                f"  ✗ {table} 写入行数校验失败: 预期{expected}条, 实际{actual}条, "
+                f"差异{diff_rate*100:.1f}%（超出{tolerance*100:.0f}%容差）"
+            )
+            return False
+    else:
+        logger.error(
+            f"  ✗ {table} 写入行数校验失败: 预期{expected}条, 实际{actual}条"
+        )
+        return False
+
+
+def run_step_with_retry(step_fn, name: str, max_retries: int = 0,
+                         retry_interval: float = 0) -> bool:
+    """执行单个步骤，支持失败/异常后的重试
+
+    Args:
+        step_fn: 步骤执行函数（无参，返回 bool）
+        name: 步骤名称（用于日志）
+        max_retries: 最大重试次数（0=不重试）
+        retry_interval: 重试间隔（秒）
+
+    Returns:
+        True: 成功（任一 attempt 成功即返回）
+        False: 失败（所有 attempt 均失败/异常）
+    """
+    attempts = max_retries + 1  # 初始1次 + 重试次数
+    last_error = None
+
+    for attempt in range(attempts):
+        try:
+            result = step_fn()
+            if result:
+                if attempt > 0:
+                    logger.info(f"  ✓ {name} 第{attempt + 1}次尝试成功")
+                return True
+            else:
+                last_error = "返回 False"
+        except Exception as e:
+            last_error = str(e)
+            logger.warning(f"  {name} 第{attempt + 1}次尝试失败: {e}")
+
+        if attempt < attempts - 1 and retry_interval > 0:
+            import time
+            logger.info(f"  {name} 等待 {retry_interval}s 后重试...")
+            time.sleep(retry_interval)
+
+    logger.error(f"  ✗ {name} 重试{max_retries}次后仍失败: {last_error}")
+    return False
 
 
 def main():
@@ -728,6 +1107,11 @@ def main():
     target_date = get_target_date()
     logger.info(f"目标交易日: {target_date}")
 
+    # 读取重试配置
+    sched_cfg = config.get('scheduler', {})
+    max_retries = sched_cfg.get('max_retries', 0)
+    retry_interval = sched_cfg.get('retry_interval', 10) * 60  # 分钟 -> 秒
+
     results = {}
     # step3.6 的返回值（turnover_df）通过 cache_dict 传递给 scheduler
     turnover_df_cache = {}
@@ -738,6 +1122,7 @@ def main():
         ('市场指数日线', lambda: step3_update_index_daily(target_date)),
         ('个股资金流向', lambda: step3_5_update_moneyflow(target_date)),
         ('换手率数据', lambda: _run_step3_6(target_date, turnover_df_cache)),
+        ('融资融券数据', lambda: step3_7_update_margin(target_date)),
         ('板块资金流向', lambda: step4_update_sector_flow(target_date)),
         ('Z-Score计算',  lambda: step5_update_zscore(target_date)),
         ('FFC四因子计算', lambda: step6_update_ffc(target_date)),
@@ -745,12 +1130,10 @@ def main():
     ]
 
     for name, fn in steps:
-        try:
-            ok = fn()
-            results[name] = '✓' if ok else '✗'
-        except Exception as e:
-            logger.error(f"  {name} 执行异常: {e}")
-            results[name] = '✗'
+        ok = run_step_with_retry(
+            fn, name=name, max_retries=max_retries, retry_interval=retry_interval
+        )
+        results[name] = '✓' if ok else '✗'
 
     # 汇总
     logger.info("=" * 60)

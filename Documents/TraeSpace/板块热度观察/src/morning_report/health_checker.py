@@ -30,6 +30,7 @@ class HealthChecker:
         'stock_daily',
         'sector_flow_daily',
         'ffc_daily',
+        'margin_daily',
     ]
 
     # 表名中文翻译
@@ -42,6 +43,7 @@ class HealthChecker:
         'stock_daily': '股票日线',
         'sector_flow_daily': '板块资金流向',
         'ffc_daily': 'FFC四因子',
+        'margin_daily': '板块两融数据',
     }
 
     def __init__(self, config: dict = None):
@@ -73,7 +75,7 @@ class HealthChecker:
 
         overall = self._judge_overall(freshness, anomalies)
 
-        return {
+        result = {
             'freshness': freshness,
             'task_status': task_status,
             'zscore_quality': zscore_quality,
@@ -81,6 +83,19 @@ class HealthChecker:
             'overall_status': overall,
             'target_date': target_date,
         }
+
+        # 推送告警通知（如有配置webhook）
+        if overall in ('warning', 'critical'):
+            try:
+                from alert_manager import AlertManager
+                from utils import load_config
+                alert_cfg = load_config().get('alert', {})
+                am = AlertManager(alert_cfg)
+                am.send_health_alert(result)
+            except Exception:
+                pass  # 告警失败不阻塞主流程
+
+        return result
 
     def _check_freshness(self, target_date: str) -> List[dict]:
         """A1: 检查数据新鲜度"""
@@ -237,6 +252,10 @@ class HealthChecker:
             'red': 'FFC四因子数据严重滞后。原因：daily_update.py Step8（FFC因子计算）可能未执行，或依赖的sector_flow_daily数据缺失导致FFC无法计算。',
             'yellow': 'FFC四因子数据滞后1-2天。原因：FFC计算依赖sector_flow_daily的net_inflow字段，该字段数据缺失时FFC无法正确合成。',
         },
+        'margin_daily': {
+            'red': '板块两融数据严重滞后。原因：daily_update.py Step3.7（两融数据更新）可能未执行，或Tushare margin_detail接口异常。',
+            'yellow': '板块两融数据滞后1-2天。原因：Tushare接口可能暂时不可用。',
+        },
     }
 
     # 各数据表的修复方向
@@ -249,6 +268,7 @@ class HealthChecker:
         'stock_daily': '在TRAE控制台手动触发"板块热度-每日盘后更新"定时任务，或执行：python scripts/daily_update.py --step 6',
         'sector_flow_daily': '使用Tushare MCP moneyflow_ind_dc接口手动补充数据，或等待数据源恢复后执行：python scripts/daily_update.py --step 7',
         'ffc_daily': '先确保sector_flow_daily数据更新到最新，然后执行：python scripts/daily_update.py --step 8',
+        'margin_daily': '执行：python scripts/daily_update.py（Step3.7会自动更新两融数据）',
     }
 
     def _detect_anomalies(self, freshness: list, zscore_quality: dict,

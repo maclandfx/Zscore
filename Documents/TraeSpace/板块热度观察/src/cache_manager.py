@@ -13,6 +13,10 @@ from loguru import logger
 import threading
 from contextlib import contextmanager
 
+# Python 3.14+ sqlite3.Connection 不支持弱引用，用线程安全的 set 标记 fallback 连接
+_FALLBACK_CONNS: set = set()
+_FALLBACK_LOCK = threading.Lock()
+
 
 class DataCacheManager:
     """数据缓存管理器（支持连接池和线程安全）"""
@@ -92,7 +96,9 @@ class DataCacheManager:
         for attempt in range(3):
             try:
                 conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+                conn.execute('PRAGMA journal_mode=WAL')
                 conn.execute('PRAGMA busy_timeout=60000')
+                conn.execute('PRAGMA wal_autocheckpoint=1000')
                 # 验证连接可用
                 conn.execute("SELECT 1")
                 break
@@ -113,10 +119,13 @@ class DataCacheManager:
             logger.error(f"数据库连接失败(重试3次): {last_error}")
             logger.error("⚠ 内存数据库 fallback 启用 — 数据不持久化，仅本次调用有效")
             fallback = sqlite3.connect(":memory:")
-            fallback._is_fallback = True
+            with _FALLBACK_LOCK:
+                _FALLBACK_CONNS.add(id(fallback))
             try:
                 yield fallback
             finally:
+                with _FALLBACK_LOCK:
+                    _FALLBACK_CONNS.discard(id(fallback))
                 fallback.close()
         else:
             # 阶段3：正常连接，yield 给调用者使用
@@ -137,7 +146,7 @@ class DataCacheManager:
             self._local.conn = None
 
     def _init_database(self):
-        """初始化数据库表结构"""
+        """初始化数据库表结构（多进程安全：失败时静默返回，表已由其他进程创建）"""
         try:
             conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         except Exception as e:
@@ -152,229 +161,257 @@ class DataCacheManager:
             pass
         cursor = conn.cursor()
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sw_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                open REAL, high REAL, low REAL, close REAL,
-                vol REAL, amount REAL, pct_chg REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date)
-            )
-        """)
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sw_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    open REAL, high REAL, low REAL, close REAL,
+                    vol REAL, amount REAL, pct_chg REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ths_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                sector_name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                open REAL, high REAL, low REAL, close REAL,
-                vol REAL, amount REAL, pct_chg REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date)
-            )
-        """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ths_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    open REAL, high REAL, low REAL, close REAL,
+                    vol REAL, amount REAL, pct_chg REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
 
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS index_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                open REAL, high REAL, low REAL, close REAL,
-                vol REAL, amount REAL, pct_chg REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date)
-            )
-        """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS index_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    open REAL, high REAL, low REAL, close REAL,
+                    vol REAL, amount REAL, pct_chg REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
 
-        # 资金流向表
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS moneyflow_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                sector_name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                net_inflow REAL,
-                large_net REAL,
-                medium_net REAL,
-                small_net REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date)
-            )
-        """)
+            # 资金流向表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS moneyflow_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    net_inflow REAL,
+                    large_net REAL,
+                    medium_net REAL,
+                    small_net REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
 
-        # 成分股表
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sector_stocks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sector_code TEXT NOT NULL,
-                sector_name TEXT NOT NULL,
-                ts_code TEXT NOT NULL,
-                stock_name TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(sector_code, ts_code)
-            )
-        """)
+            # 成分股表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sector_stocks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sector_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    ts_code TEXT NOT NULL,
+                    stock_name TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(sector_code, ts_code)
+                )
+            """)
 
-        # 个股日线表
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS stock_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                stock_name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                open REAL, high REAL, low REAL, close REAL,
-                vol REAL, amount REAL, pct_chg REAL,
-                turnover REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date)
-            )
-        """)
+            # 个股日线表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS stock_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    stock_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    open REAL, high REAL, low REAL, close REAL,
+                    vol REAL, amount REAL, pct_chg REAL,
+                    turnover REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
 
-        # 板块资金流向聚合表（用于capital_flow_engine缓存）
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sector_flow_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                sector_name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                sector_type TEXT NOT NULL,
-                stock_count INTEGER,
-                main_net REAL,
-                super_net REAL,
-                large_net REAL,
-                medium_net REAL,
-                small_net REAL,
-                pct_chg REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date, sector_type)
-            )
-        """)
+            # 板块资金流向聚合表（用于capital_flow_engine缓存）
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sector_flow_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    sector_type TEXT NOT NULL,
+                    stock_count INTEGER,
+                    main_net REAL,
+                    super_net REAL,
+                    large_net REAL,
+                    medium_net REAL,
+                    small_net REAL,
+                    pct_chg REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date, sector_type)
+                )
+            """)
 
-        # 索引
-        for table, prefix in [('sw_daily', 'sw'), ('ths_daily', 'ths'), ('index_daily', 'idx')]:
-            cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_{prefix}_date ON {table}(trade_date)")
-            cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_{prefix}_code ON {table}(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_mf_date ON moneyflow_daily(trade_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_mf_code ON moneyflow_daily(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ss_sector ON sector_stocks(sector_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sd_date ON stock_daily(trade_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sd_code ON stock_daily(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_date ON sector_flow_daily(trade_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_code ON sector_flow_daily(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_type ON sector_flow_daily(sector_type)")
+            # 索引
+            for table, prefix in [('sw_daily', 'sw'), ('ths_daily', 'ths'), ('index_daily', 'idx')]:
+                cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_{prefix}_date ON {table}(trade_date)")
+                cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_{prefix}_code ON {table}(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_mf_date ON moneyflow_daily(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_mf_code ON moneyflow_daily(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_ss_sector ON sector_stocks(sector_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sd_date ON stock_daily(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sd_code ON stock_daily(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_date ON sector_flow_daily(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_code ON sector_flow_daily(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sfd_type ON sector_flow_daily(sector_type)")
 
-        # FFC资金流量系数表
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS ffc_daily (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_code TEXT NOT NULL,
-                sector_name TEXT NOT NULL,
-                trade_date TEXT NOT NULL,
-                sector_type TEXT NOT NULL,
-                fi REAL,
-                fs REAL,
-                ff REAL,
-                fd REAL,
-                ffc_composite REAL,
-                ffc_rank REAL,
-                net_inflow REAL,
-                main_net REAL,
-                total_amount REAL,
-                pct_chg REAL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(ts_code, trade_date, sector_type)
-            )
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_date ON ffc_daily(trade_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_code ON ffc_daily(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_type ON ffc_daily(sector_type)")
+            # FFC资金流量系数表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS ffc_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    sector_type TEXT NOT NULL,
+                    fi REAL,
+                    fs REAL,
+                    ff REAL,
+                    fd REAL,
+                    ffc_composite REAL,
+                    ffc_rank REAL,
+                    net_inflow REAL,
+                    main_net REAL,
+                    total_amount REAL,
+                    pct_chg REAL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date, sector_type)
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_date ON ffc_daily(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_code ON ffc_daily(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_ffc_type ON ffc_daily(sector_type)")
 
-        # 短线信号推送缓存
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS short_signal_cache (
-                trade_date TEXT PRIMARY KEY,
-                summary_json TEXT NOT NULL,
-                pushed_at TEXT
-            )
-        ''')
+            # 板块级融资融券聚合表
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS margin_daily (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_code TEXT NOT NULL,
+                    sector_name TEXT NOT NULL,
+                    trade_date TEXT NOT NULL,
+                    rzye REAL,
+                    rzmre REAL,
+                    rzche REAL,
+                    rzjme REAL,
+                    rqye REAL,
+                    stock_count INTEGER,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(ts_code, trade_date)
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_md_date ON margin_daily(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_md_code ON margin_daily(ts_code)")
 
-        # 交易记录表（portfolio）
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS portfolio (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                trade_date TEXT NOT NULL,
-                ts_code TEXT NOT NULL,
-                name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                action TEXT NOT NULL,
-                quantity INTEGER NOT NULL,
-                price REAL NOT NULL,
-                amount REAL NOT NULL,
-                signal_type TEXT,
-                z_score REAL,
-                position_after INTEGER,
-                cash_after REAL,
-                total_asset_after REAL,
-                reason TEXT,
-                created_at TEXT DEFAULT (datetime('now', 'localtime'))
-            )
-        ''')
+            # 短线信号推送缓存
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS short_signal_cache (
+                    trade_date TEXT PRIMARY KEY,
+                    summary_json TEXT NOT NULL,
+                    pushed_at TEXT
+                )
+            ''')
 
-        # 当前持仓快照表（portfolio_status）
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS portfolio_status (
-                ts_code TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                entry_date TEXT NOT NULL,
-                entry_price REAL NOT NULL,
-                entry_signal TEXT NOT NULL,
-                entry_z_score REAL NOT NULL,
-                quantity INTEGER NOT NULL,
-                current_signal TEXT,
-                current_z_score REAL,
-                suggested_action TEXT,
-                last_update TEXT,
-                stop_loss_price REAL,
-                liquidation_phase TEXT
-            )
-        ''')
+            # 交易记录表（portfolio）
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS portfolio (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trade_date TEXT NOT NULL,
+                    ts_code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    price REAL NOT NULL,
+                    amount REAL NOT NULL,
+                    signal_type TEXT,
+                    z_score REAL,
+                    position_after INTEGER,
+                    cash_after REAL,
+                    total_asset_after REAL,
+                    reason TEXT,
+                    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+                )
+            ''')
 
-        # 信号准确率跟踪表（signal_performance）
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS signal_performance (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                signal_date TEXT NOT NULL,
-                ts_code TEXT NOT NULL,
-                name TEXT NOT NULL,
-                signal_type TEXT NOT NULL,
-                z_score REAL NOT NULL,
-                predicted_direction TEXT,
-                entry_price REAL,
-                return_5d REAL,
-                return_10d REAL,
-                direction_5d TEXT,
-                direction_10d TEXT,
-                is_correct_5d INTEGER,
-                is_correct_10d INTEGER,
-                evaluated_at TEXT
-            )
-        ''')
+            # 当前持仓快照表（portfolio_status）
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS portfolio_status (
+                    ts_code TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    entry_date TEXT NOT NULL,
+                    entry_price REAL NOT NULL,
+                    entry_signal TEXT NOT NULL,
+                    entry_z_score REAL NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    current_signal TEXT,
+                    current_z_score REAL,
+                    suggested_action TEXT,
+                    last_update TEXT,
+                    stop_loss_price REAL,
+                    liquidation_phase TEXT
+                )
+            ''')
 
-        # 新表索引
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_date ON portfolio(trade_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_code ON portfolio(ts_code)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_date ON signal_performance(signal_date)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_code ON signal_performance(ts_code)")
+            # 信号准确率跟踪表（signal_performance）
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS signal_performance (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    signal_date TEXT NOT NULL,
+                    ts_code TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    signal_type TEXT NOT NULL,
+                    z_score REAL NOT NULL,
+                    predicted_direction TEXT,
+                    entry_price REAL,
+                    return_5d REAL,
+                    return_10d REAL,
+                    direction_5d TEXT,
+                    direction_10d TEXT,
+                    is_correct_5d INTEGER,
+                    is_correct_10d INTEGER,
+                    evaluated_at TEXT
+                )
+            ''')
 
-        conn.commit()
-        conn.close()
-        logger.info(f"数据库初始化完成: {self.db_path}")
+            # 新表索引
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_date ON portfolio(trade_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_code ON portfolio(ts_code)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_date ON signal_performance(signal_date)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_perf_code ON signal_performance(ts_code)")
+
+            conn.commit()
+            conn.close()
+            logger.info(f"数据库初始化完成: {self.db_path}")
+        except sqlite3.OperationalError as e:
+            # 多进程/多线程并发时，其他进程可能已持有数据库锁
+            logger.warning(f"数据库初始化被跳过（其他进程已初始化）: {e}")
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _load_metadata(self):
         if self.metadata_path.exists():
@@ -407,8 +444,9 @@ class DataCacheManager:
                 conn = sqlite3.connect(str(self.db_path), timeout=30.0)
                 conn.execute('PRAGMA busy_timeout=60000')
                 tables = ['sw_daily', 'ths_daily', 'index_daily', 'moneyflow_daily',
-                          'sector_stocks', 'stock_daily', 'sector_flow_daily', 'ffc_daily',
-                          'portfolio', 'portfolio_status', 'signal_performance']
+          'sector_stocks', 'stock_daily', 'sector_flow_daily', 'ffc_daily',
+          'margin_daily',
+          'portfolio', 'portfolio_status', 'signal_performance']
                 for table in tables:
                     try:
                         cursor = conn.execute(f"SELECT MAX(trade_date), COUNT(*) FROM {table}")
@@ -527,6 +565,9 @@ class DataCacheManager:
                 elif table == 'index_daily':
                     columns = ['ts_code', 'name', 'trade_date', 'open', 'high', 'low',
                               'close', 'vol', 'amount', 'pct_chg']
+                elif table == 'margin_daily':
+                    columns = ['ts_code', 'sector_name', 'trade_date',
+                              'rzye', 'rzmre', 'rzche', 'rzjme', 'rqye', 'stock_count']
                 else:
                     raise ValueError(f"未知表名: {table}")
 
@@ -551,6 +592,7 @@ class DataCacheManager:
                 # 更新元数据
                 latest_date = df['trade_date'].max()
                 if latest_date:
+                    self.metadata.setdefault(table, {})
                     self.metadata[table]['latest_date'] = str(latest_date)
                     self.metadata[table]['last_update'] = datetime.now().isoformat()
                     cursor.execute(f"SELECT COUNT(*) FROM {table}")
@@ -830,7 +872,7 @@ class DataCacheManager:
     def read_sector_flow(self, trade_date: str, sector_type: str = 'industry') -> pd.DataFrame:
         """读取板块资金流向聚合数据"""
         with self._get_connection(readonly=True) as conn:
-            if getattr(conn, '_is_fallback', False):
+            if id(conn) in _FALLBACK_CONNS:
                 return pd.DataFrame()
             try:
                 cursor = conn.execute(

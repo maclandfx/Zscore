@@ -213,27 +213,29 @@ class ZScoreCalculator:
     
     def compute_composite_score(self, zscore_df: pd.DataFrame) -> pd.DataFrame:
         """
-        计算综合比价得分
+        计算综合比价得分（支持四因子/五因子自动切换）
 
         Args:
-            zscore_df: 包含四个维度Z-Score的数据框
+            zscore_df: 包含各维度Z-Score的数据框
         
         Returns:
             包含综合得分的数据框
         """
         df = zscore_df.copy()
         
-        # 权重
-        w_price = self.weights['price']
-        w_flow = self.weights['flow']
-        w_turnover = self.weights['turnover']
-        w_vol = self.weights['volatility']
+        # 权重（兼容旧配置无margin字段）
+        w_price = self.weights.get('price', 0.35)
+        w_flow = self.weights.get('flow', 0.35)
+        w_turnover = self.weights.get('turnover', -0.20)
+        w_vol = self.weights.get('volatility', -0.10)
+        w_margin = self.weights.get('margin', 0)
         
         # 安全获取各维度Z-Score（某些数据源可能不可用）
         z_price = df.get('z_price', pd.Series(0, index=df.index)).fillna(0)
         z_flow = df.get('z_flow', pd.Series(0, index=df.index)).fillna(0)
         z_turnover = df.get('z_turnover', pd.Series(0, index=df.index)).fillna(0)
         z_vol = df.get('z_vol', pd.Series(0, index=df.index)).fillna(0)
+        z_margin = df.get('z_margin', pd.Series(0, index=df.index)).fillna(0)
         
         # 动态调整权重：缺失维度归零，权重重新归一化
         available_weights = 0
@@ -245,6 +247,8 @@ class ZScoreCalculator:
             available_weights += w_turnover
         if 'z_vol' in df.columns:
             available_weights += w_vol
+        if 'z_margin' in df.columns and w_margin != 0:
+            available_weights += w_margin
         
         if available_weights > 0:
             scale = 1.0 / available_weights
@@ -252,24 +256,35 @@ class ZScoreCalculator:
             scale = 1.0
         
         # 计算综合得分
-        df['z_composite'] = (
-            z_price * w_price * scale +
-            z_flow * w_flow * scale +
-            z_turnover * w_turnover * scale +
-            z_vol * w_vol * scale
+        composite = (
+            z_price * w_price +
+            z_flow * w_flow +
+            z_turnover * w_turnover +
+            z_vol * w_vol
         )
+        if w_margin != 0:
+            composite = composite + z_margin * w_margin
+        df['z_composite'] = composite * scale
         
-        logger.info(f"综合比价得分计算完成 (可用维度: "
-                    f"price={'✓' if 'z_price' in df.columns else '✗'}, "
-                    f"flow={'✓' if 'z_flow' in df.columns else '✗'}, "
-                    f"turnover={'✓' if 'z_turnover' in df.columns else '✗'}, "
-                    f"vol={'✓' if 'z_vol' in df.columns else '✗'})")
+        dims = []
+        if 'z_price' in df.columns: dims.append('price✓')
+        else: dims.append('price✗')
+        if 'z_flow' in df.columns: dims.append('flow✓')
+        else: dims.append('flow✗')
+        if 'z_turnover' in df.columns: dims.append('turnover✓')
+        else: dims.append('turnover✗')
+        if 'z_vol' in df.columns: dims.append('vol✓')
+        else: dims.append('vol✗')
+        if 'z_margin' in df.columns and w_margin != 0: dims.append('margin✓')
+        
+        logger.info(f"综合比价得分计算完成 ({', '.join(dims)})")
         return df
     
     def compute_all_zscores(self, price_df: pd.DataFrame,
                             flow_df: pd.DataFrame = None,
                             turnover_df: pd.DataFrame = None,
-                            benchmark_df: pd.DataFrame = None) -> pd.DataFrame:
+                            benchmark_df: pd.DataFrame = None,
+                            margin_df: pd.DataFrame = None) -> pd.DataFrame:
         """
         计算所有维度的Z-Score
         
@@ -278,6 +293,7 @@ class ZScoreCalculator:
             flow_df: 资金流向数据
             turnover_df: 换手率数据
             benchmark_df: 基准指数数据
+            margin_df: 板块级两融数据
         
         Returns:
             包含所有Z-Score的数据框
@@ -321,8 +337,58 @@ class ZScoreCalculator:
                 matched_t = df['z_turnover'].notna().sum()
                 logger.info(f"换手率合并完成: {matched_t}/{len(df)} 板块匹配成功 ({matched_t/len(df)*100:.0f}%)")
         
+        # 4.5 合并两融数据
+        if margin_df is not None and not margin_df.empty:
+            margin_z = self.compute_margin_zscore(margin_df)
+            if 'sector_name' in df.columns and 'sector_name' in margin_z.columns:
+                df['_name_key_m'] = df['sector_name'].apply(_normalize_sector_name)
+                margin_z['_name_key_m'] = margin_z['sector_name'].apply(_normalize_sector_name)
+                df = df.merge(
+                    margin_z[['_name_key_m', 'trade_date', 'z_margin']],
+                    on=['_name_key_m', 'trade_date'],
+                    how='left'
+                )
+                df = df.drop(columns=['_name_key_m'])
+                matched_m = df['z_margin'].notna().sum()
+                logger.info(f"两融合并完成: {matched_m}/{len(df)} 板块匹配成功 ({matched_m/len(df)*100:.0f}%)")
+        
         # 5. 计算综合得分
         df = self.compute_composite_score(df)
+        
+        return df
+    
+    def compute_margin_zscore(self, margin_df: pd.DataFrame) -> pd.DataFrame:
+        """
+        计算融资情绪Z-Score（基于融资余额变化率）
+        
+        Args:
+            margin_df: 板块级两融数据，需包含 sector_name, trade_date, rzye
+        
+        Returns:
+            包含融资情绪Z-Score的数据框，新增 z_margin 列
+        """
+        df = margin_df.copy()
+        
+        if 'rzye' not in df.columns:
+            df['z_margin'] = np.nan
+            logger.info("融资情绪Z-Score计算完成（无rzye字段，填充NaN）")
+            return df
+        
+        # 确保列名兼容
+        if 'sector_name' not in df.columns and 'name' in df.columns:
+            df['sector_name'] = df['name']
+        
+        # 按板块计算融资余额日变化率
+        df = df.sort_values(['sector_name', 'trade_date'])
+        df['rz_chg_rate'] = df.groupby('sector_name')['rzye'].pct_change()
+        
+        # 滚动Z-Score（与价格Z同窗口）
+        df['z_margin'] = df.groupby('sector_name')['rz_chg_rate'].transform(
+            lambda x: self.compute_rolling_zscore(x, self.window)
+        )
+        
+        matched = df['z_margin'].notna().sum()
+        logger.info(f"融资情绪Z-Score计算完成: {matched}/{len(df)} 板块有值")
         
         return df
     

@@ -350,8 +350,14 @@ def fetch_vix_with_fallback(
 # Layer 6: Raw API 调用函数（实际数据获取，非单元测试覆盖范围）
 # ===========================================================================
 
+_pro_instance = None
+
+
 def _get_tushare_pro():
-    """获取 Tushare Pro API 实例"""
+    """获取 Tushare Pro API 实例（懒加载单例）"""
+    global _pro_instance
+    if _pro_instance is not None:
+        return _pro_instance
     import tushare as ts
     import yaml
     from pathlib import Path
@@ -360,7 +366,8 @@ def _get_tushare_pro():
     with open(config_path, 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
     token = config['api']['tushare']['token']
-    return ts.pro_api(token)
+    _pro_instance = ts.pro_api(token)
+    return _pro_instance
 
 
 def get_latest_trade_date() -> str:
@@ -368,7 +375,7 @@ def get_latest_trade_date() -> str:
     from datetime import datetime, timedelta
     pro = _get_tushare_pro()
     today = datetime.today().strftime('%Y%m%d')
-    start = (datetime.today() - timedelta(days=15)).strftime('%Y%m%d')
+    start = (datetime.today() - timedelta(days=20)).strftime('%Y%m%d')
     cal = pro.trade_cal(exchange='SSE', start_date=start, end_date=today)
     open_dates = cal[cal['is_open'] == 1]['cal_date'].tolist()
     return open_dates[-1] if open_dates else None
@@ -411,18 +418,99 @@ def fetch_etf_daily_raw(ts_code: str, trade_date: str) -> pd.DataFrame:
 
 
 def fetch_vix_yfinance() -> pd.DataFrame:
-    """通过 yfinance 获取 VIX/VXN 数据"""
+    """通过 yfinance 分别获取 VIX/VXN 数据，任一失败不影响另一个"""
     import yfinance as yf
-    df = yf.download(['^VIX', '^VXN'], period='5d', progress=False)
-    if df is not None and not df.empty:
-        # 取最新一行
-        latest = df.tail(1)
-        result = pd.DataFrame({
-            'VIX': [float(latest['Close']['^VIX'].iloc[0])],
-            'VXN': [float(latest['Close']['^VXN'].iloc[0])],
-        })
+    import math
+
+    vix_val = None
+    vxn_val = None
+
+    # 分别获取，避免一个超时导致另一个也失败
+    try:
+        df_vix = yf.download('^VIX', period='5d', progress=False)
+        if df_vix is not None and not df_vix.empty:
+            close_val = df_vix['Close'].iloc[-1]
+            # yfinance 新版本返回 Series，需取.iloc[0]
+            if hasattr(close_val, 'iloc'):
+                close_val = close_val.iloc[0]
+            vix_val = float(close_val)
+            if math.isnan(vix_val):
+                vix_val = None
+    except Exception as e:
+        logger.warning(f"fetch_vix_yfinance: VIX获取失败: {e}")
+
+    try:
+        df_vxn = yf.download('^VXN', period='5d', progress=False)
+        if df_vxn is not None and not df_vxn.empty:
+            close_val = df_vxn['Close'].iloc[-1]
+            if hasattr(close_val, 'iloc'):
+                close_val = close_val.iloc[0]
+            vxn_val = float(close_val)
+            if math.isnan(vxn_val):
+                vxn_val = None
+    except Exception as e:
+        logger.warning(f"fetch_vix_yfinance: VXN获取失败: {e}")
+
+    # 只要VIX有效就返回（VXN可为空）
+    if vix_val is not None:
+        result = pd.DataFrame({'VIX': [vix_val]})
+        if vxn_val is not None:
+            result['VXN'] = [vxn_val]
         return result
     return pd.DataFrame()
+
+
+def fetch_vix_history_yfinance(start_date: str, end_date: str = None) -> pd.DataFrame:
+    """
+    获取 VIX/VXN 历史日线数据 (支持多年范围)。
+
+    Args:
+        start_date: 起始日期, 格式 'YYYY-MM-DD'
+        end_date: 结束日期, 格式 'YYYY-MM-DD' (可选, 默认今天)
+
+    Returns:
+        DataFrame[trade_date, symbol, value], trade_date 格式 YYYYMMDD
+    """
+    import yfinance as yf
+    if end_date is None:
+        end_date = pd.Timestamp.now().strftime('%Y-%m-%d')
+
+    result_rows = []
+    for symbol, name in [('^VIX', 'VIX'), ('^VXN', 'VXN')]:
+        try:
+            df = yf.download(symbol, start=start_date, end=end_date, progress=False)
+            if df.empty:
+                logger.warning(f"fetch_vix_history: {name} 返回空数据")
+                continue
+            # yfinance可能返回MultiIndex列(Close在第二级)，展平处理
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.droplevel(1)
+            if isinstance(df, pd.Series):
+                close_series = df
+            else:
+                close_series = df['Close']
+            # 确保close_series是Series，处理可能的DataFrame情况
+            if isinstance(close_series, pd.DataFrame):
+                close_series = close_series.iloc[:, 0]
+            for dt, val in close_series.items():
+                if hasattr(dt, 'strftime'):
+                    date_str = dt.strftime('%Y%m%d')
+                elif isinstance(dt, str):
+                    date_str = dt.replace('-', '')
+                else:
+                    date_str = str(dt)
+                result_rows.append({
+                    'trade_date': date_str,
+                    'symbol': name,
+                    'value': round(float(val), 4)
+                })
+        except Exception as e:
+            logger.warning(f"fetch_vix_history: {name}获取失败: {e}")
+
+    if not result_rows:
+        return pd.DataFrame(columns=['trade_date', 'symbol', 'value'])
+
+    return pd.DataFrame(result_rows)
 
 
 def fetch_vix_akshare() -> pd.DataFrame:
@@ -434,7 +522,45 @@ def fetch_vix_akshare() -> pd.DataFrame:
         if df is not None and not df.empty:
             latest = df.tail(1)
             vix_val = float(latest.iloc[0]['close'])
-            return pd.DataFrame({'VIX': [vix_val], 'VXN': [vix_val]})
+            return pd.DataFrame({'VIX': [vix_val], 'VXN': [float('nan')]})
     except Exception as e:
         logger.warning(f"AKShare VIX获取失败: {e}")
     return pd.DataFrame()
+
+
+def fetch_vvix_cboe(days: int = 30) -> pd.DataFrame:
+    """从yfinance获取VVIX数据"""
+    import yfinance as yf
+    try:
+        ticker = yf.Ticker("^VVIX")
+        hist = ticker.history(period=f"{days}d")
+        if hist.empty:
+            logger.warning("VVIX: yfinance返回空数据")
+            return pd.DataFrame()
+        df = hist.reset_index()
+        df['trade_date'] = df['Date'].dt.strftime('%Y%m%d')
+        df = df.rename(columns={'Close': 'value'})
+        df['symbol'] = 'VVIX'
+        return df[['trade_date', 'symbol', 'value']].dropna()
+    except Exception as e:
+        logger.warning(f"VVIX采集失败: {e}")
+        return pd.DataFrame()
+
+
+def fetch_skew_cboe(days: int = 30) -> pd.DataFrame:
+    """从yfinance获取CBOE SKEW指数"""
+    import yfinance as yf
+    try:
+        ticker = yf.Ticker("^SKEW")
+        hist = ticker.history(period=f"{days}d")
+        if hist.empty:
+            logger.warning("SKEW: yfinance返回空数据")
+            return pd.DataFrame()
+        df = hist.reset_index()
+        df['trade_date'] = df['Date'].dt.strftime('%Y%m%d')
+        df = df.rename(columns={'Close': 'value'})
+        df['symbol'] = 'SKEW'
+        return df[['trade_date', 'symbol', 'value']].dropna()
+    except Exception as e:
+        logger.warning(f"SKEW采集失败: {e}")
+        return pd.DataFrame()

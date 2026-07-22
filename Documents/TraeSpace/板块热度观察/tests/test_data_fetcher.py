@@ -394,3 +394,30 @@ class TestConstants:
         assert TARGET_ETF['OP588000.SH']['dividend_yield'] == 0.015
         assert TARGET_ETF['OP510300.SH']['dividend_yield'] == 0.025
         assert TARGET_ETF['OP510050.SH']['dividend_yield'] == 0.020
+
+
+# ===========================================================================
+# 6. fetch_vix_akshare — VXN 数据造假修复
+# ===========================================================================
+
+class TestFetchVixAkshare:
+    """fetch_vix_akshare VXN 应为 NaN 而非等于 VIX"""
+
+    def test_akshare_vxn_is_nan(self, monkeypatch):
+        """akshare fallback 返回的 VXN 是 NaN 而非等于 VIX"""
+        import math
+
+        # mock akshare 模拟成功返回
+        mock_df = pd.DataFrame({'close': [15.03], 'date': ['2026-07-10']})
+
+        # 使用 unittest.mock 替代直接 import akshare
+        import unittest.mock as um
+        with um.patch.dict('sys.modules', {'akshare': um.MagicMock()}):
+            import akshare as ak
+            ak.index_us_stock_sina = lambda symbol: mock_df
+            # 重新加载 fetch_vix_akshare 使用的 akshare
+            result = data_fetcher.fetch_vix_akshare()
+            assert len(result) == 1
+            assert result['VIX'].iloc[0] == 15.03
+            # VXN 应为 NaN，而非等于 VIX
+            assert math.isnan(result['VXN'].iloc[0])

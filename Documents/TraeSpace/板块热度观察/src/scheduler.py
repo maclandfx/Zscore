@@ -88,9 +88,17 @@ class ZScoreScheduler:
                     logger.warning("无资金流缓存数据，z_flow将为NaN")
 
                 # 步骤3前置：换手率聚合（复用 _cache 实例）
+                # sector_stocks是静态表无trade_date列，用直接SQL读取
                 logger.info("步骤2.6: 聚合换手率数据...")
                 try:
-                    ss_df = _cache.read_data('sector_stocks')
+                    import sqlite3 as _sqlite3
+                    _db_path = _cache.db_path
+                    _conn_ss = _sqlite3.connect(str(_db_path), timeout=30.0)
+                    ss_df = pd.read_sql_query(
+                        "SELECT sector_name, ts_code FROM sector_stocks WHERE sector_code LIKE '881%'",
+                        _conn_ss
+                    )
+                    _conn_ss.close()
                     stock_df = _cache.read_data('stock_daily', start_date=lookback_start, end_date=latest_date_str)
                     if not ss_df.empty and not stock_df.empty:
                         if 'stock_name' in ss_df.columns:
@@ -107,6 +115,19 @@ class ZScoreScheduler:
                 except Exception as e:
                     logger.warning(f"换手率聚合失败: {e}")
 
+                # 步骤2.7：读取两融数据
+                logger.info("步骤2.7: 读取两融数据...")
+                margin_df = None
+                try:
+                    margin_hist = _cache.read_data('margin_daily', start_date=lookback_start, end_date=latest_date_str)
+                    if not margin_hist.empty:
+                        margin_df = margin_hist
+                        logger.info(f"获取两融数据成功: {len(margin_df)}条")
+                    else:
+                        logger.warning("无两融缓存数据，z_margin将为NaN")
+                except Exception as e:
+                    logger.warning(f"获取两融数据失败: {e}")
+
             except Exception as e:
                 logger.warning(f"获取资金流数据失败: {e}")
 
@@ -117,7 +138,8 @@ class ZScoreScheduler:
                 sector_daily,
                 flow_df=flow_df,
                 turnover_df=turnover_df,
-                benchmark_df=benchmark_daily
+                benchmark_df=benchmark_daily,
+                margin_df=margin_df
             )
             
             # 步骤4：构建比价矩阵

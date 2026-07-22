@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Data & Cache
+data/cache/
+data/raw/
+data/processed/
+*.db
+*.db-wal
+*.db-shm
+cache_metadata.json
+source_health.json
+
+# Logs
+logs/
+*.log
+dashboard/streamlit.log
+
+# IDE
+.vscode/
+.idea/
+
+# Environment
+.env
+.venv/
+
+# Build artifacts
+output/
+capital-flow-prediction-assessment/
+.trae-html-share-packages/
+sankey_report.html
+.harness_baseline.json
+
+# Trae
+.trae/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Test
+.pytest_cache/
+
+# Legacy archives
+.workbuddy_Archive*/

@@ -23,12 +23,13 @@ zscore:
   # 可选的第二个窗口（用于对比）
   window_secondary: 60
   
-  # 四维权重配置
+  # 五维权重配置
   weights:
-    price: 0.35      # 价格强度权重
-    flow: 0.35       # 资金流权重
-    turnover: -0.20  # 拥挤度权重（负值表示过热降低评分）
+    price: 0.25      # 价格强度权重
+    flow: 0.25       # 资金流权重
+    turnover: -0.15  # 拥挤度权重（负值表示过热降低评分）
     volatility: -0.10  # 波动率权重（负值表示波动大降低评分）
+    margin: 0.20     # 融资情绪权重（两融余额变化Z-Score）
   
   # 波动率Z-Score参数
   volatility:
@@ -220,7 +221,7 @@ daily_digest:
   retry_count: 3
   retry_interval: 10
   short_signal:
-    enabled: true
+    enabled: false  # 暂停：报告信息密度不足，待优化信号质量后重新启用
     skip_signals:
       - 持有
       - 观望

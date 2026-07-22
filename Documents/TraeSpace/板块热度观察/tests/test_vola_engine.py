@@ -335,6 +335,53 @@ class TestComputeIvRatio:
 
 
 # ============================================================
+# 防御性输入测试 — 审计发现CRITICAL问题
+# ============================================================
+
+class TestDefensiveInputs:
+    """防御性输入测试 — 审计发现CRITICAL问题"""
+
+    def test_bs_price_s_zero_raises(self):
+        """S=0 时 bs_price 应返回内在价值或抛出明确异常，不应 math.log 崩溃"""
+        # S=0, K=100, put → 内在价值 = 100
+        result = bs_price(0, 100, 0.05, 0, 0.25, 0.2, 'put')
+        # 期望: 返回内在价值 100 或 (0, False) 或安全值，不崩溃
+        assert result is not None
+        assert isinstance(result, (int, float))
+
+    def test_bs_price_k_zero_raises(self):
+        """K=0 时不应 math.log 崩溃"""
+        result = bs_price(100, 0, 0.05, 0, 0.25, 0.2, 'put')
+        assert result is not None
+
+    def test_bs_price_negative_s(self):
+        """S=-1 时不应崩溃"""
+        result = bs_price(-1, 100, 0.05, 0, 0.25, 0.2, 'put')
+        assert result is not None
+
+    def test_solve_iv_zero_price(self):
+        """option_price=0 时返回 (0.0, False)"""
+        iv, conv = solve_iv(0, 100, 100, 0.05, 0, 0.25, 'put')
+        assert iv == 0.0
+        assert conv == False
+
+    def test_solve_iv_negative_price(self):
+        """option_price=-1 时返回 (0.0, False)"""
+        iv, conv = solve_iv(-1, 100, 100, 0.05, 0, 0.25, 'put')
+        assert conv == False
+
+    def test_bs_vega_s_zero(self):
+        """S=0 时 vega 不崩溃"""
+        result = bs_vega(0, 100, 0.05, 0, 0.25, 0.2)
+        assert result is not None
+
+    def test_check_parity_s_zero(self):
+        """S=0 时 parity 不除零崩溃"""
+        result = check_put_call_parity(5, 3, 100, 0, 0.05, 0, 0.25)
+        assert result is not None
+
+
+# ============================================================
 # 集成场景: 多函数协同
 # ============================================================
 

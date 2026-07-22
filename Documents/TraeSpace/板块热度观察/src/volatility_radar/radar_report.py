@@ -12,12 +12,18 @@
   - 跨市场联动:  sync/independent 绿, slight_divergence 黄, 其他 红
 """
 
+import math
 from typing import Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
 # 函数1: generate_signal_lights
 # ---------------------------------------------------------------------------
+def _is_valid_num(v):
+    """检查数值是否有效（非None/NaN/非数字）"""
+    return isinstance(v, (int, float)) and not math.isnan(v)
+
+
 def generate_signal_lights(data: dict) -> str:
     """
     生成信号灯仪表盘字符串。
@@ -32,33 +38,42 @@ def generate_signal_lights(data: dict) -> str:
 
     # --- IV_Ratio ---
     iv_ratio = data.get('iv_ratio', 0)
-    if iv_ratio < 1.3:
-        light = '🟢'
-    elif iv_ratio <= 1.5:
-        light = '🟡'
+    if _is_valid_num(iv_ratio):
+        if iv_ratio < 1.3:
+            light = '🟢'
+        elif iv_ratio <= 1.5:
+            light = '🟡'
+        else:
+            light = '🔴'
+        parts.append(f"{light} IV_Ratio: {iv_ratio:.2f}")
     else:
-        light = '🔴'
-    parts.append(f"{light} IV_Ratio: {iv_ratio:.2f}")
+        parts.append("⚪ IV_Ratio: N/A")
 
     # --- VXN/VIX ---
     vxn_vix = data.get('vxn_vix', 0)
-    if vxn_vix < 1.2:
-        light = '🟢'
-    elif vxn_vix <= 1.3:
-        light = '🟡'
+    if _is_valid_num(vxn_vix):
+        if vxn_vix < 1.2:
+            light = '🟢'
+        elif vxn_vix <= 1.3:
+            light = '🟡'
+        else:
+            light = '🔴'
+        parts.append(f"{light} VXN/VIX: {vxn_vix:.2f}")
     else:
-        light = '🔴'
-    parts.append(f"{light} VXN/VIX: {vxn_vix:.2f}")
+        parts.append("⚪ VXN/VIX: N/A")
 
     # --- 期限结构 ---
     ts = data.get('term_structure', 0)
-    if ts < 1.0:
-        light = '🟢'
-    elif ts <= 1.1:
-        light = '🟡'
+    if _is_valid_num(ts):
+        if ts < 1.0:
+            light = '🟢'
+        elif ts <= 1.1:
+            light = '🟡'
+        else:
+            light = '🔴'
+        parts.append(f"{light} 期限结构: {ts:.2f}")
     else:
-        light = '🔴'
-    parts.append(f"{light} 期限结构: {ts:.2f}")
+        parts.append("⚪ 期限结构: N/A")
 
     # --- 跨市场联动 ---
     cm = data.get('cross_market', 'unknown')
@@ -68,7 +83,14 @@ def generate_signal_lights(data: dict) -> str:
         light = '🟡'
     else:
         light = '🔴'
-    parts.append(f"{light} 跨市场: {cm}")
+
+    # 当 cross_market='sync' 但缺少验证历史时标注(待验证)
+    verified = data.get('_cross_market_verified')
+    pending_suffix = ''
+    if cm == 'sync' and verified is False:
+        pending_suffix = '(待验证)'
+
+    parts.append(f"{light} 跨市场: {cm}{pending_suffix}")
 
     return '  |  '.join(parts)
 
@@ -102,28 +124,32 @@ def _format_iv_matrix(iv_matrix: List[Dict]) -> str:
 
 
 def _format_comparison_table(iv_ratio: float, vix: float, vxn: float) -> str:
-    """生成 IV_Ratio 与美股对比表格 (含除零保护)"""
-    # 美股 VXN/VIX 比值
-    if vix != 0:
-        us_ratio = vxn / vix
-        us_str = f"{us_ratio:.2f}"
-    else:
-        us_ratio = None
-        us_str = "N/A (VIX=0)"
+    """生成 IV_Ratio 与美股对比表格 (含除零保护 + NaN保护 + 零值保护)"""
+    iv_str = f"{iv_ratio:.2f}" if _is_valid_num(iv_ratio) else "N/A"
+    # vix=0 视为无效值，显示 N/A
+    vix_str = f"{vix:.2f}" if (_is_valid_num(vix) and abs(vix) > 1e-10) else "N/A"
+    vxn_str = f"{vxn:.2f}" if (_is_valid_num(vxn) and abs(vxn) > 1e-10) else "N/A"
 
-    # A股 / 美股 比值
-    if us_ratio is not None and us_ratio != 0:
-        ratio = iv_ratio / us_ratio
-        ratio_str = f"{ratio:.2f}"
-    else:
-        ratio_str = "N/A"
+    us_str = "N/A"
+    ratio_str = "N/A"
+    us_ratio = None
+
+    if _is_valid_num(vix) and abs(vix) > 1e-10:
+        if _is_valid_num(vxn):
+            us_ratio = vxn / vix
+            us_str = f"{us_ratio:.2f}"
+        else:
+            us_str = "N/A (VXN缺失)"
+
+    if us_ratio is not None and _is_valid_num(iv_ratio) and abs(us_ratio) > 1e-10:
+        ratio_str = f"{iv_ratio / us_ratio:.2f}"
 
     lines = [
         "| 指标 | A股 | 美股 | 比值 |",
         "|---|---|---|---|",
-        f"| IV_Ratio / VXN_VIX | {iv_ratio:.2f} | {us_str} | {ratio_str} |",
-        f"| 科创50IV / VIX | — | VIX={vix:.2f} | — |",
-        f"| VXN | — | {vxn:.2f} | — |",
+        f"| IV_Ratio / VXN_VIX | {iv_str} | {us_str} | {ratio_str} |",
+        f"| 科创50IV / VIX | — | VIX={vix_str} | — |",
+        f"| VXN | — | {vxn_str} | — |",
     ]
     return '\n'.join(lines)
 

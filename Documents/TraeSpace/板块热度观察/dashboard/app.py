@@ -445,8 +445,7 @@ def fetch_sw_daily_data(start_date: str, end_date: str) -> pd.DataFrame:
         import sqlite3
         conn = None
         try:
-            conn = sqlite3.connect(db_path, timeout=30.0)
-            conn.execute('PRAGMA busy_timeout=60000')
+            conn = sqlite3.connect(f'file:{db_path}?mode=ro&nolock=1', uri=True, timeout=10.0)
             query = "SELECT * FROM sw_daily WHERE trade_date >= ? AND trade_date <= ? ORDER BY ts_code, trade_date"
             cursor = conn.execute(query, (start_date, end_date))
             rows = cursor.fetchall()
@@ -716,7 +715,7 @@ def get_latest_zscore_matrix(zscore_df: pd.DataFrame) -> tuple:
         name_col = 'sector_name'
 
     matrix = matrix.set_index(name_col)
-    cols = [c for c in ['z_price', 'z_composite', 'ts_code', 'close'] if c in matrix.columns]
+    cols = [c for c in ['z_price', 'z_composite', 'z_margin', 'ts_code', 'close'] if c in matrix.columns]
     matrix = matrix[cols].sort_values('z_composite', ascending=False)
     return matrix, latest_date
 
@@ -783,10 +782,14 @@ def get_zscore_color(z):
 # ECharts 图表配置
 # ============================================================
 def make_zscore_bar_option(matrix):
-    """ECharts横向条形图：板块Z-Score对比"""
+    """ECharts横向条形图：板块Z-Score对比（可选双柱z_composite + z_margin）"""
     df = matrix.sort_values('z_composite', ascending=True)
     names = df.index.tolist()
     values = df['z_composite'].round(2).tolist()
+
+    # 检查是否有z_margin列且非全NaN
+    _has_zmargin = 'z_margin' in df.columns and not df['z_margin'].isna().all()
+    _x_max = 4.0 if _has_zmargin else 3.5
 
     colors = [get_zscore_color(v) for v in values]
 
@@ -794,11 +797,41 @@ def make_zscore_bar_option(matrix):
     for i, v in enumerate(values):
         items.append({"value": v, "itemStyle": {"color": colors[i], "borderRadius": [0, 4, 4, 0]}})
 
+    _series_list = [{
+        "name": "z_composite", "type": "bar", "data": items,
+        "label": {"show": True, "position": "right", "fontSize": 11,
+                  "formatter": "{c}", "color": "#475569"},
+        "barMaxWidth": 10 if _has_zmargin else 18,
+        "markLine": {
+            "silent": True, "symbol": "none",
+            "data": [
+                {"xAxis": 0, "lineStyle": {"color": "#94a3b8", "width": 2, "type": "solid"}},
+                {"xAxis": 2, "lineStyle": {"color": "#dc2626", "width": 1.5, "type": "dashed"}},
+                {"xAxis": -2, "lineStyle": {"color": "#2563eb", "width": 1.5, "type": "dashed"}},
+            ]
+        }
+    }]
+
+    if _has_zmargin:
+        _margin_items = []
+        for _, row in df.iterrows():
+            v = row['z_margin']
+            if pd.notna(v):
+                _margin_items.append({"value": round(v, 2), "itemStyle": {"color": "#e11d48", "borderRadius": [0, 4, 4, 0]}})
+            else:
+                _margin_items.append({"value": 0, "itemStyle": {"color": "transparent"}})
+        _series_list.append({
+            "name": "z_margin", "type": "bar", "data": _margin_items,
+            "label": {"show": True, "position": "right", "fontSize": 11,
+                      "formatter": "{c}", "color": "#e11d48"},
+            "barMaxWidth": 10,
+        })
+
     return {
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
         "grid": {"left": 120, "right": 60, "top": 10, "bottom": 20},
         "xAxis": {
-            "type": "value", "min": -3.5, "max": 3.5,
+            "type": "value", "min": -3.5, "max": _x_max,
             "splitLine": {"show": True, "lineStyle": {"color": "#f1f5f9"}},
             "axisLine": {"lineStyle": {"color": "#cbd5e1"}}
         },
@@ -807,25 +840,12 @@ def make_zscore_bar_option(matrix):
             "axisLabel": {"fontSize": 11, "color": "#334155"},
             "axisLine": {"show": False}, "axisTick": {"show": False}
         },
-        "series": [{
-            "type": "bar", "data": items,
-            "label": {"show": True, "position": "right", "fontSize": 11,
-                      "formatter": "{c}", "color": "#475569"},
-            "barMaxWidth": 18,
-            "markLine": {
-                "silent": True, "symbol": "none",
-                "data": [
-                    {"xAxis": 0, "lineStyle": {"color": "#94a3b8", "width": 2, "type": "solid"}},
-                    {"xAxis": 2, "lineStyle": {"color": "#dc2626", "width": 1.5, "type": "dashed"}},
-                    {"xAxis": -2, "lineStyle": {"color": "#2563eb", "width": 1.5, "type": "dashed"}},
-                ]
-            }
-        }]
+        "series": _series_list
     }
 
 
-def make_kline_zscore_option(price_df, zscore_df, name):
-    """ECharts K线 + Z-Score + MAD-Z 三图叠加"""
+def make_kline_zscore_option(price_df, zscore_df, name, margin_z_vals=None):
+    """ECharts K线 + Z-Score + MAD-Z 三图叠加（可选两融Z-Score副图）"""
     sp = price_df.sort_values('trade_date')
     sz = zscore_df.sort_values('trade_date')
 
@@ -856,47 +876,74 @@ def make_kline_zscore_option(price_df, zscore_df, name):
     start_idx = max(0, total_len - 250)
     start_percent = round(start_idx / total_len * 100, 1)
 
-    # 三个grid的高度分配: K线340 + Z-Score120 + MAD-Z120 = 580, 间距30
+    # grid的高度分配: K线300 + Z-Score100 + MAD-Z100 + (可选两融Z100) + 间距
+    _has_margin = margin_z_vals is not None
+    _dz_indices = [0, 1, 2, 3] if _has_margin else [0, 1, 2]
+    _ap_link = [{"xAxisIndex": 0}, {"xAxisIndex": 1}, {"xAxisIndex": 2}]
+    if _has_margin:
+        _ap_link.append({"xAxisIndex": 3})
+
+    _grid_list = [
+        {"left": 70, "right": 50, "top": 30, "height": 300},
+        {"left": 70, "right": 50, "top": 350, "height": 100},
+        {"left": 70, "right": 50, "top": 470, "height": 100},
+    ]
+    if _has_margin:
+        _grid_list.append({"left": 70, "right": 50, "top": 590, "height": 100})
+
+    _xaxis_list = [
+        {"type": "category", "data": dates, "gridIndex": 0,
+         "axisLabel": {"show": False}, "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
+         "axisTick": {"show": False}, "splitLine": {"show": False}},
+        {"type": "category", "data": dates, "gridIndex": 1,
+         "axisLabel": {"show": False}, "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
+         "axisTick": {"show": False}, "splitLine": {"show": False}},
+        {"type": "category", "data": dates, "gridIndex": 2,
+         "axisLabel": {"fontSize": 10, "color": "#94a3b8"} if not _has_margin else {"show": False},
+         "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
+         "axisTick": {"show": False}, "splitLine": {"show": False}},
+    ]
+    if _has_margin:
+        _xaxis_list.append(
+            {"type": "category", "data": dates, "gridIndex": 3,
+             "axisLabel": {"fontSize": 10, "color": "#94a3b8"},
+             "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
+             "axisTick": {"show": False}, "splitLine": {"show": False}}
+        )
+
+    _yaxis_list = [
+        {"type": "value", "gridIndex": 0, "scale": True,
+         "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
+         "axisLabel": {"fontSize": 10, "color": "#94a3b8"}},
+        {"type": "value", "gridIndex": 1, "scale": True,
+         "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
+         "axisLabel": {"fontSize": 9, "color": "#94a3b8"}},
+        {"type": "value", "gridIndex": 2, "scale": True,
+         "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
+         "axisLabel": {"fontSize": 9, "color": "#94a3b8"}},
+    ]
+    if _has_margin:
+        _yaxis_list.append(
+            {"type": "value", "gridIndex": 3, "scale": True,
+             "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
+             "axisLabel": {"fontSize": 9, "color": "#94a3b8"}}
+        )
+
     return {
         "backgroundColor": "#fff",
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "cross"}},
-        "axisPointer": {"link": [{"xAxisIndex": 0}, {"xAxisIndex": 1}, {"xAxisIndex": 2}]},
+        "axisPointer": {"link": _ap_link},
         "dataZoom": [
-            {"type": "slider", "xAxisIndex": [0, 1, 2], "start": start_percent, "end": 100,
+            {"type": "slider", "xAxisIndex": _dz_indices, "start": start_percent, "end": 100,
              "height": 28, "bottom": 8, "borderColor": "#e2e8f0",
              "backgroundColor": "#f8fafc", "dataBackground": {"lineStyle": {"color": "#94a3b8"}, "areaStyle": {"color": "#e2e8f0"}},
              "selectedDataBackground": {"lineStyle": {"color": "#2563eb"}, "areaStyle": {"color": "#bfdbfe"}},
              "handleStyle": {"color": "#2563eb"}, "textStyle": {"color": "#475569", "fontSize": 11}},
-            {"type": "inside", "xAxisIndex": [0, 1, 2], "start": start_percent, "end": 100}
+            {"type": "inside", "xAxisIndex": _dz_indices, "start": start_percent, "end": 100}
         ],
-        "grid": [
-            {"left": 70, "right": 50, "top": 30, "height": 300},
-            {"left": 70, "right": 50, "top": 350, "height": 100},
-            {"left": 70, "right": 50, "top": 470, "height": 100},
-        ],
-        "xAxis": [
-            {"type": "category", "data": dates, "gridIndex": 0,
-             "axisLabel": {"show": False}, "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
-             "axisTick": {"show": False}, "splitLine": {"show": False}},
-            {"type": "category", "data": dates, "gridIndex": 1,
-             "axisLabel": {"show": False}, "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
-             "axisTick": {"show": False}, "splitLine": {"show": False}},
-            {"type": "category", "data": dates, "gridIndex": 2,
-             "axisLabel": {"fontSize": 10, "color": "#94a3b8"},
-             "axisLine": {"lineStyle": {"color": "#cbd5e1"}},
-             "axisTick": {"show": False}, "splitLine": {"show": False}},
-        ],
-        "yAxis": [
-            {"type": "value", "gridIndex": 0, "scale": True,
-             "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
-             "axisLabel": {"fontSize": 10, "color": "#94a3b8"}},
-            {"type": "value", "gridIndex": 1, "scale": True,
-             "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
-             "axisLabel": {"fontSize": 9, "color": "#94a3b8"}},
-            {"type": "value", "gridIndex": 2, "scale": True,
-             "splitLine": {"lineStyle": {"color": "#f1f5f9"}},
-             "axisLabel": {"fontSize": 9, "color": "#94a3b8"}},
-        ],
+        "grid": _grid_list,
+        "xAxis": _xaxis_list,
+        "yAxis": _yaxis_list,
         "series": [
             # K线
             {"name": "K线", "type": "candlestick", "xAxisIndex": 0, "yAxisIndex": 0,
@@ -963,7 +1010,20 @@ def make_kline_zscore_option(price_df, zscore_df, name):
                      {"yAxis": -2, "lineStyle": {"color": "#16a34a", "type": "dashed", "width": 1}},
                  ]
              }},
-        ]
+        ] + ([{"name": "两融Z", "type": "line", "xAxisIndex": 3, "yAxisIndex": 3,
+             "data": margin_z_vals,
+             "lineStyle": {"width": 1.5, "color": "#e11d48"},
+             "symbol": "none",
+             "markLine": {
+                 "silent": True, "symbol": "none",
+                 "data": [
+                     {"yAxis": 2, "lineStyle": {"color": "#dc2626", "type": "dashed", "width": 1}},
+                     {"yAxis": 1, "lineStyle": {"color": "rgba(220,38,38,0.4)", "type": "dashed", "width": 0.8}},
+                     {"yAxis": 0, "lineStyle": {"color": "#94a3b8", "type": "solid", "width": 0.8}},
+                     {"yAxis": -1, "lineStyle": {"color": "rgba(22,163,74,0.4)", "type": "dashed", "width": 0.8}},
+                     {"yAxis": -2, "lineStyle": {"color": "#16a34a", "type": "dashed", "width": 1}},
+                 ]
+             }}] if _has_margin else [])
     }
 
 
@@ -1131,8 +1191,22 @@ def main():
     # 获取窗口参数（用于Z-Score计算）
     window = st.session_state.get('window', 20)
 
-    # 计算Z-Score
-    sector_zscore_df = get_all_sector_zscore(sw_daily_df, window=window)
+    # 优先加载scheduler生成的完整五因子Z-Score CSV（含z_margin），fallback到实时计算
+    sector_zscore_df = pd.DataFrame()
+    try:
+        from pathlib import Path as _Path_app
+        _proc_dir = _Path_app(r'c:\Users\Admin\Documents\TraeSpace\板块热度观察\data\processed')
+        _zscore_files = sorted(_proc_dir.glob('zscore_data_*.csv'), reverse=True)
+        if _zscore_files:
+            sector_zscore_df = pd.read_csv(_zscore_files[0])
+            # 标准化列名
+            if 'name' in sector_zscore_df.columns and 'sector_name' not in sector_zscore_df.columns:
+                sector_zscore_df['sector_name'] = sector_zscore_df['name']
+            st.info(f'已加载scheduler Z-Score: {_zscore_files[0].name} ({len(sector_zscore_df)}条)')
+    except Exception:
+        pass
+    if sector_zscore_df.empty:
+        sector_zscore_df = get_all_sector_zscore(sw_daily_df, window=window)
     index_zscore_dict = {}
     for idx_name, idx_df in all_index_data.items():
         zscore_df = compute_zscore(idx_df, window=window)
@@ -1661,7 +1735,33 @@ def main():
     # Section 5: K线图 + Z-Score叠加
     if len(kline_price) > 0 and len(kline_zscore) > 0:
         st.markdown(f'<div class="card"><h2>📈 {current_name} K线 + Z-Score叠加</h2></div>', unsafe_allow_html=True)
-        st_echarts(sanitize_for_echarts(make_kline_zscore_option(kline_price, kline_zscore, current_name)), height="680px")
+        # 构建两融Z-Score数据
+        margin_z_vals = None
+        try:
+            from cache_manager import DataCacheManager as _DCM_app
+            _cm = _DCM_app()
+            _margin_hist = _cm.read_data('margin_daily', start_date=kline_price['trade_date'].min(), end_date=kline_price['trade_date'].max())
+            if not _margin_hist.empty and 'sector_name' in _margin_hist.columns:
+                import re
+                _clean = lambda n: re.sub(r'[ⅡⅢⅠⅣⅤⅥⅶⅷⅸⅩ]+级?$', '', str(n)).strip() if isinstance(n, str) else n
+                _mz = _margin_hist[_margin_hist['sector_name'].apply(_clean) == _clean(current_name)].copy()
+                if not _mz.empty:
+                    _mz = _mz.sort_values('trade_date')
+                    _mz['rz_chg'] = _mz['rzye'].pct_change()
+                    _rz_chg = _mz['rz_chg']
+                    _mean = _rz_chg.rolling(20, min_periods=10).mean()
+                    _std = _rz_chg.rolling(20, min_periods=10).std()
+                    _mz['z_m'] = (_rz_chg - _mean) / _std.replace(0, np.nan)
+                    # 对齐到kline日期
+                    _mz_date = _mz.set_index('trade_date')['z_m']
+                    _kline_dates = kline_price.sort_values('trade_date')['trade_date'].tolist()
+                    margin_z_vals = [_mz_date.get(d, None) for d in _kline_dates]
+                    if all(v is None for v in margin_z_vals):
+                        margin_z_vals = None
+        except Exception:
+            pass
+        _kline_height = "820px" if margin_z_vals is not None else "680px"
+        st_echarts(sanitize_for_echarts(make_kline_zscore_option(kline_price, kline_zscore, current_name, margin_z_vals)), height=_kline_height)
 
         # 板块状态摘要
         latest_z = kline_zscore.iloc[-1]['z_composite'] if len(kline_zscore) > 0 else 0
@@ -1986,7 +2086,42 @@ def main():
     else: _last = _today
     target_date = _last.strftime('%Y%m%d')
 
-    # 检查缓存状态
+    # ============================================================
+    # 1. 先计算行业桑基图数据（纯Tushare API，不依赖东财/必盈，不会被阻塞）
+    # ============================================================
+    sw_industry_flow = pd.DataFrame()
+    sankey_effective_date = target_date
+    with st.spinner("正在从TUSHARE个股moneyflow汇总行业资金流向..."):
+        sw_industry_flow = calculate_sector_flow_from_stocks(target_date, cache_manager=cache)
+        if sw_industry_flow.empty:
+            for _d in range(1, 6):
+                _try_date = (pd.to_datetime(target_date) - pd.Timedelta(days=_d)).strftime('%Y%m%d')
+                sw_industry_flow = calculate_sector_flow_from_stocks(_try_date, cache_manager=cache)
+                if not sw_industry_flow.empty:
+                    sankey_effective_date = _try_date
+                    break
+        # 数据合理性校验：流入板块<10或总净额>800亿说明Tushare数据不完整
+        if not sw_industry_flow.empty:
+            _inflow_n = (sw_industry_flow['main_net'] > 0).sum()
+            _total_net = sw_industry_flow['main_net'].sum()
+            if _inflow_n < 10 or abs(_total_net) > 800:
+                st.warning(f"⚠ {sankey_effective_date} 资金流数据异常（流入{_inflow_n}个, 总净{_total_net:.0f}亿），正在回退...")
+                for _d in range(1, 8):
+                    _try_date = (pd.to_datetime(sankey_effective_date) - pd.Timedelta(days=_d)).strftime('%Y%m%d')
+                    _test = calculate_sector_flow_from_stocks(_try_date, cache_manager=cache)
+                    if _test.empty:
+                        continue
+                    _test_in = (_test['main_net'] > 0).sum()
+                    _test_net = _test['main_net'].sum()
+                    if _test_in >= 10 and abs(_test_net) < 800:
+                        sw_industry_flow = _test
+                        sankey_effective_date = _try_date
+                        st.info(f"✓ 回退到 {sankey_effective_date}（流入{_test_in}个, 总净{_test_net:.0f}亿）")
+                        break
+
+    # ============================================================
+    # 2. 获取东财/必盈概念板块数据（可能较慢，但不阻塞行业桑基图）
+    # ============================================================
     cached_industry = cache.read_sector_flow(target_date, 'industry')
     cached_concept = cache.read_sector_flow(target_date, 'concept')
     has_cache = not cached_industry.empty or not cached_concept.empty
@@ -1994,41 +2129,38 @@ def main():
     if has_cache:
         st.info(f"📦 使用缓存数据（{target_date}），盘中不重复计算。如需刷新请15:00后再试。")
 
-    with st.spinner("正在获取板块资金流向数据（东财push2秒级/AKShare/必盈聚合）..."):
-        # 获取行业和概念板块资金流向（东财push2优先 → AKShare → 必盈fallback，带缓存）
+    with st.spinner("正在获取概念板块资金流向数据（东财push2/AKShare/必盈聚合）..."):
         industry_flow, industry_source = get_sector_flow_aggregated('industry', top_n=60, cache_manager=cache, use_cache=True)
         concept_flow, concept_source = get_sector_flow_aggregated('concept', top_n=50, cache_manager=cache, use_cache=True)
 
-        # 数据源标注
-        src_label = {'eastmoney': '东财push2', 'akshare': '东方财富(AKShare)', 'biying': '必盈聚合', 'cache': '本地缓存'}
-        st.caption(
-            f"📊 数据源: {src_label.get(industry_source, industry_source)}"
-            f" | 日期: {target_date}"
-            f" | 行业板块: {len(industry_flow)}个"
-            f" | 概念板块: {len(concept_flow)}个"
-        )
+    # 数据源标注
+    src_label = {'eastmoney': '东财push2', 'akshare': '东方财富(AKShare)', 'biying': '必盈聚合', 'cache': '本地缓存'}
+    st.caption(
+        f"📊 数据源: {src_label.get(industry_source, industry_source)}"
+        f" | 日期: {target_date}"
+        f" | 行业板块: {len(industry_flow)}个"
+        f" | 概念板块: {len(concept_flow)}个"
+    )
 
-        # Tab选择 - 3个Tab（精简整合）
-        flow_tab1, flow_tab2, flow_tab3 = st.tabs([
-            "资金流向桑基图", "资金全景分析", "轮动预测雷达"
-        ])
+    # Tab选择 - 3个Tab（精简整合）
+    flow_tab1, flow_tab2, flow_tab3 = st.tabs([
+        "资金流向桑基图", "资金全景分析", "轮动预测雷达"
+    ])
 
-        with flow_tab1:
-            st.info("💡 桑基图：左侧=主力流出板块（红色），右侧=主力流入板块（绿色），连线宽度=资金量")
+    with flow_tab1:
+        st.info("💡 桑基图：左侧=主力流出板块（红色），右侧=主力流入板块（绿色），连线宽度=资金量")
 
-            # 行业桑基图（统一使用TUSHARE个股moneyflow汇总数据，与板块间转移数据源一致）
-            st.subheader("🏭 行业板块资金流向桑基图（基于个股moneyflow汇总）")
-            with st.spinner("正在从TUSHARE个股moneyflow汇总行业资金流向..."):
-                sw_industry_flow = calculate_sector_flow_from_stocks(target_date)
-            if not sw_industry_flow.empty:
-                sankey_opt = build_sector_sankey_option(sw_industry_flow, f"申万行业板块资金流向 ({target_date})", sector_type="industry")
-                if sankey_opt:
-                    st_echarts(sankey_opt, height="550px")
-                    st.caption("📊 数据来源: TUSHARE个股moneyflow → 申万行业汇总 | 统计口径: 超大单+大单（主力）净流入")
-                else:
-                    st.info("数据不足，无法生成桑基图（需要同时有流入和流出板块）")
+        # 行业桑基图（使用预计算的 sw_industry_flow，不再嵌套spinner）
+        st.subheader("🏭 行业板块资金流向桑基图（基于个股moneyflow汇总）")
+        if not sw_industry_flow.empty:
+            sankey_opt = build_sector_sankey_option(sw_industry_flow, f"申万行业板块资金流向 ({sankey_effective_date})", sector_type="industry")
+            if sankey_opt:
+                st_echarts(sankey_opt, height="550px")
+                st.caption(f"📊 数据来源: TUSHARE个股moneyflow → 申万行业汇总 | 统计口径: 超大单+大单（主力）净流入 | 日期: {sankey_effective_date}")
             else:
-                st.info("暂无行业板块数据")
+                st.info("数据不足，无法生成桑基图（需要同时有流入和流出板块）")
+        else:
+            st.info("暂无行业板块数据")
 
             st.divider()
 
@@ -2046,40 +2178,38 @@ def main():
 
             st.divider()
 
-            # ===== 方案1: 板块间资金转移桑基图（与行业桑基图同一数据源） =====
+            # ===== 板块间资金转移桑基图（复用行业桑基图数据，避免重复计算） =====
             st.subheader("🔄 板块间资金转移桑基图")
-            st.info("📊 数据来源: TUSHARE个股moneyflow → 申万行业汇总 | 模型: 比例分配法 | ⚠️ 与上方行业桑基图为同一数据源，确保一致性")
+            st.info(f"📊 数据来源: TUSHARE个股moneyflow → 申万行业汇总 | 模型: 比例分配法 | 日期: {sankey_effective_date}")
 
-            with st.spinner("正在从个股moneyflow汇总计算板块间资金流向（1次API调用+向量化计算）..."):
-                sector_flow_from_stocks = calculate_sector_flow_from_stocks(target_date)
-                if not sector_flow_from_stocks.empty:
-                    transfer_data = build_sector_transfer_matrix(sector_flow_from_stocks)
-                    if transfer_data['transfer_links']:
-                        transfer_sankey = build_transfer_sankey_option(transfer_data, f"板块间资金转移 ({target_date})")
-                        if transfer_sankey:
-                            st_echarts(transfer_sankey, height="600px")
-                            # 显示统计信息
-                            col1, col2, col3 = st.columns(3)
-                            with col1:
-                                st.metric("流出板块", len(transfer_data['outflow_sectors']))
-                            with col2:
-                                st.metric("流入板块", len(transfer_data['inflow_sectors']))
-                            with col3:
-                                st.metric("转移路径", len(transfer_data['transfer_links']))
-                        else:
-                            st.info("数据不足，无法生成转移桑基图")
+            if not sw_industry_flow.empty:
+                transfer_data = build_sector_transfer_matrix(sw_industry_flow)
+                if transfer_data['transfer_links']:
+                    transfer_sankey = build_transfer_sankey_option(transfer_data, f"板块间资金转移 ({sankey_effective_date})")
+                    if transfer_sankey:
+                        st_echarts(transfer_sankey, height="600px")
+                        # 显示统计信息
+                        col1, col2, col3 = st.columns(3)
+                        with col1:
+                            st.metric("流出板块", len(transfer_data['outflow_sectors']))
+                        with col2:
+                            st.metric("流入板块", len(transfer_data['inflow_sectors']))
+                        with col3:
+                            st.metric("转移路径", len(transfer_data['transfer_links']))
                     else:
-                        st.info("今日板块资金流向同向（全部流入或全部流出），无法构建转移路径")
-
-                    # 显示TOP5转移
-                    if transfer_data['transfer_links']:
-                        st.markdown("**💰 资金转移TOP10**")
-                        top_links = sorted(transfer_data['transfer_links'], key=lambda x: x['value'], reverse=True)[:10]
-                        link_df = pd.DataFrame(top_links)[['source', 'target', 'value']]
-                        link_df.columns = ['流出板块', '流入板块', '转移金额(亿)']
-                        st.dataframe(link_df, use_container_width=True)
+                        st.info("数据不足，无法生成转移桑基图")
                 else:
-                    st.info("个股moneyflow数据不足，无法计算板块间资金流向")
+                    st.info("今日板块资金流向同向（全部流入或全部流出），无法构建转移路径")
+
+                # 显示TOP5转移
+                if transfer_data['transfer_links']:
+                    st.markdown("**💰 资金转移TOP10**")
+                    top_links = sorted(transfer_data['transfer_links'], key=lambda x: x['value'], reverse=True)[:10]
+                    link_df = pd.DataFrame(top_links)[['source', 'target', 'value']]
+                    link_df.columns = ['流出板块', '流入板块', '转移金额(亿)']
+                    st.dataframe(link_df, use_container_width=True)
+            else:
+                st.info("个股moneyflow数据不足，无法计算板块间资金流向")
 
         with flow_tab2:
             # 获取昨日数据做两日对比
@@ -2137,16 +2267,15 @@ def main():
                 st.markdown("### 🔄 板块轮动转移桑基图（两日对比）")
                 st.info("📊 模型: 昨日流入→今日流出 = 资金撤离 | 昨日流出→今日流入 = 资金涌入")
 
-                # 使用基于个股moneyflow的汇总数据做轮动分析
+                # 使用基于个股moneyflow的汇总数据做轮动分析（复用已计算的 sw_industry_flow）
                 with st.spinner("正在计算板块轮动转移..."):
-                    sector_flow_stocks = calculate_sector_flow_from_stocks(target_date)
-                    if not sector_flow_stocks.empty:
-                        # 获取昨日数据（也基于个股moneyflow）
+                    today_flow = sw_industry_flow if not sw_industry_flow.empty else pd.DataFrame()
+                    if not today_flow.empty:
                         yest_date = (pd.to_datetime(target_date) - pd.Timedelta(days=1)).strftime('%Y%m%d')
-                        sector_flow_yest = calculate_sector_flow_from_stocks(yest_date)
+                        sector_flow_yest = calculate_sector_flow_from_stocks(yest_date, cache_manager=cache)
 
                         if not sector_flow_yest.empty:
-                            transfer_matrix = build_sector_transfer_matrix(sector_flow_stocks, sector_flow_yest)
+                            transfer_matrix = build_sector_transfer_matrix(today_flow, sector_flow_yest)
                             if transfer_matrix['rotation_pairs']:
                                 rotation_sankey = build_rotation_sankey_option(
                                     transfer_matrix['rotation_pairs'],

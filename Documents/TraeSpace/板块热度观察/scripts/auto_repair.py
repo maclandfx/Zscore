@@ -27,6 +27,7 @@ from daily_update import (
     step3_update_index_daily,
     step3_5_update_moneyflow,
     step3_6_update_turnover,
+    step3_7_update_margin,
     step4_update_sector_flow,
     step5_update_zscore,
     step6_update_ffc,
@@ -75,7 +76,7 @@ class DataAutoRepair:
             'repair_func': step4_update_sector_flow,
             'name': '板块资金流向',
         },
-        'ffc_factors': {
+        'ffc_daily': {
             'repair_func': step6_update_ffc,
             'name': 'FFC四因子',
         },
@@ -123,6 +124,18 @@ class DataAutoRepair:
             'check_table': 'sw_daily',
             'repair_func': step1_update_sw_daily,
             'name': '成交量维度',
+        },
+        'z_margin': {
+            'threshold': 0.50,
+            'check_table': 'margin_daily',
+            'repair_func': step3_7_update_margin,
+            'name': '融资情绪维度',
+        },
+        'z_composite': {
+            'threshold': 0.50,
+            'check_table': 'sw_daily',  # 综合维度依赖所有基础数据，触发重算即可
+            'repair_func': step5_update_zscore,
+            'name': '综合维度',
         },
     }
 
@@ -217,7 +230,7 @@ class DataAutoRepair:
                 )
                 try:
                     success = strategy['repair_func'](target_date)
-                    if success or (strategy['repair_func'] is step3_6_update_turnover):
+                    if success is True or (success is not None and strategy['repair_func'] is step3_6_update_turnover):
                         # step3_6 返回 DataFrame 或 None
                         logger.info(f"  ✓ {strategy['name']} 修复完成")
                         repair_log.append({
